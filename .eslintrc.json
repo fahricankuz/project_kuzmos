@@ -32,8 +32,7 @@
     {
       "files": [
         "web/js/*.js",
-        "tools/demo-api.js",
-        "tools/demo-verisi.js"
+        "web/app/cloud.js"
       ],
       "env": {
         "browser": true,

@@ -1,5 +1,14 @@
 # Kuzmos
 
+> **Güncel ürün (Kasım 2026):** Kuzmos, optik işletmeleri için web tabanlı satış föyü,
+> stok ve finans (ERP) uygulamasıdır. Arayüz `web/` altında statik dosyalardır, veri ve
+> yetki Supabase'dedir. Ayrıntılar: [`web/README.md`](web/README.md) ve
+> [`supabase/README.md`](supabase/README.md).
+>
+> Bu dosyanın aşağısı, ürünün çıkış noktası olan Google Apps Script sürümünü (`src/`)
+> anlatır; o sürüm artık yayında değildir.
+
+
 Supabase tabanlı mağaza uygulaması, Kuzmos platform yönetimi ve ERP önizlemesi aynı depodadır.
 
 - [Mağaza uygulaması ve satış demosu](web/README.md)

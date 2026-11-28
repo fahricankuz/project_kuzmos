@@ -34,25 +34,18 @@ beforeEach(async () => {
   await db.oturumAc(k.uid.personel);
 });
 
-function siparis(ek) {
-  return JSON.stringify(
-    Object.assign(
-      {
-        siparisTarihi: '2026-10-01',
-        adSoyad: 'Ayşe Yılmaz',
-        personel: 'Ali Veli',
-        urunler: [{ marka: 'Seiko', kategori: 'Optik Cam', urun: 'A', adet: 1, fiyat: 1000 }],
-        odemeler: [],
-        recete: {}
-      },
-      ek || {}
-    )
-  );
-}
-
+/* Föy kaydı (ERP): kimliği ve içeriği istemci üretir, sunucu işletmeye bağlar. */
+let sira = 0;
 async function kaydet(ek) {
-  return db.tek('select siparis_kaydet($1::jsonb, $2) as s', [siparis(ek), 'Ali Veli']);
+  const id = 'S' + ++sira;
+  await db.calistir('select erp_siparis_kaydet($1, $2::jsonb, $3::jsonb)', [
+    id,
+    JSON.stringify(Object.assign({ id, adSoyad: 'Ayşe Yılmaz' }, ek || {})),
+    JSON.stringify({ order: { id } })
+  ]);
+  return id;
 }
+const siparisler = async () => (await db.tek('select erp_siparisler() as s')).s;
 
 describe('deneme süresi', () => {
   test('yeni işletme 14 günlük denemeyle başlar ve yazabilir', async () => {
@@ -61,11 +54,12 @@ describe('deneme süresi', () => {
     expect(o.plan).toBe('deneme');
     expect(Number(o.kalanGun)).toBe(14);
     expect(o.yazabilir).toBe(true);
-    expect((await kaydet()).s.no).toMatch(/^DN-/);
+    await kaydet();
+    expect(await siparisler()).toHaveLength(1);
   });
 
   test('deneme bitince yazma kapanır, okuma açık kalır', async () => {
-    const ilk = await kaydet();
+    await kaydet();
     await db.abonelikAyarla(k.isletme, { denemeBitis: '2020-01-01' });
     await db.oturumAc(k.uid.personel);
 
@@ -75,22 +69,13 @@ describe('deneme süresi', () => {
 
     /* Yazma kapalı */
     expect(await hataBekle(() => kaydet({ adSoyad: 'Yeni Müşteri' }))).toMatch(/Aboneliğiniz/);
-    expect(
-      await hataBekle(() =>
-        db.calistir('select siparis_odeme_ekle($1, $2::jsonb, $3)', [
-          ilk.s.id,
-          JSON.stringify({ tutar: 100, tarih: '2026-10-02' }),
-          'Ali Veli'
-        ])
-      )
-    ).toMatch(/Aboneliğiniz/);
-    expect(await hataBekle(() => db.calistir(`select magaza_masraf_ekle('Kargo', 50)`))).toMatch(
-      /Aboneliğiniz/
-    );
+    expect(await hataBekle(() => db.calistir(`select erp_siparis_sil('S1')`))).toMatch(/Aboneliğiniz/);
+    await db.oturumAc(k.uid.yonetici);
+    expect(await hataBekle(() => db.calistir(`select erp_defter_kaydet('{"books":{}}'::jsonb, 0)`))).toMatch(/Aboneliğiniz/);
+    await db.oturumAc(k.uid.personel);
 
     /* Okuma ve dışa aktarma açık */
-    const v = (await db.tek('select tum_veri() as v')).v;
-    expect(v.siparis).toHaveLength(1);
+    expect(await siparisler()).toHaveLength(1);
     await db.oturumAc(k.uid.yonetici);
     const d = (await db.tek('select isletme_verisi_aktar() as d')).d;
     expect(d.siparisler).toHaveLength(1);
@@ -102,14 +87,14 @@ describe('deneme süresi', () => {
     await db.oturumAc(k.uid.personel);
     expect((await db.tek('select abonelik_ozeti() as o')).o.yazabilir).toBe(false);
     expect(await hataBekle(() => kaydet({ adSoyad: 'X' }))).toMatch(/Aboneliğiniz/);
-    expect((await db.tek('select tum_veri() as v')).v.siparis).toHaveLength(1);
+    expect(await siparisler()).toHaveLength(1);
   });
 
   test('ödeme bekleyen işletme yazmaya devam eder (ödeme hatırlatma dönemi)', async () => {
     await db.abonelikAyarla(k.isletme, { durum: 'odeme_bekliyor' });
     await db.oturumAc(k.uid.personel);
     expect((await db.tek('select abonelik_ozeti() as o')).o.yazabilir).toBe(true);
-    expect((await kaydet()).s.no).toBeTruthy();
+    expect(await kaydet()).toBeTruthy();
   });
 
   test('aktif abonelik bitiş tarihi geçmişse yazma kapanır', async () => {
@@ -132,7 +117,7 @@ describe('deneme süresi', () => {
       abonelikBitis: '2030-01-01'
     });
     await db.oturumAc(k.uid.personel);
-    expect((await kaydet()).s.no).toBeTruthy();
+    expect(await kaydet()).toBeTruthy();
   });
 
   test('abonelikleri_denetle eski denemeleri askıya alır', async () => {

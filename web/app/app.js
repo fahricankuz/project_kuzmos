@@ -1,7 +1,44 @@
-// Kuzmos önizleme arayüzü. Bu dosya build sırasında F (finans motoru), I/V/X (envanter), H (yardımcılar),
-// ORIGINAL_FORM (korunan personel sipariş föyü) ve TEMPLATE_B64 (Excel şablonu) ile birlikte paketlenir.
-(function () {
+// Kuzmos arayüzü. Bu dosya build sırasında F (finans motoru), I/V/X (envanter), H (yardımcılar),
+// FA (föy uyarlayıcı), ORIGINAL_FORM (korunan personel sipariş föyü) ve TEMPLATE_B64 (Excel şablonu) ile paketlenir.
+//
+// KuzmosApp(BOOT) iki biçimde açılır:
+//   mode 'cloud' — işletmenin kendi verisi (web/app/cloud.js Supabase'den yükler, değişiklikleri kaydeder)
+//   mode 'demo'  — örnek işletme verisiyle tanıtım; hiçbir şey kaydedilmez
+// Dönen nesne bulut katmanının kullandığı uçlardır (bekleyen siparişleri işleme, durum alma).
+window.KuzmosApp = function (bootArg) {
   'use strict';
+  const BOOT = bootArg || {};
+  const CLOUD = BOOT.mode === 'cloud';
+  /** Bulutta defteri okuma yetkisi olmayan rol (satış personeli): yalnızca föy ve satılabilir stok. */
+  const LIMITED = CLOUD && !BOOT.state;
+  const COMPANY = BOOT.company || 'Damla Kuz Optik';
+  const START = CLOUD ? BOOT.today : '2026-11-25';
+  const monthOf = (d) => d.slice(0, 7);
+  const monthEnd = (m) => { const [y, mm] = m.split('-').map(Number); return m + '-' + String(new Date(Date.UTC(y, mm, 0)).getUTCDate()).padStart(2, '0'); };
+  const SAVED = BOOT.state || {};
+  /** Yeni işletmenin boş defteri: tek şube ve mağaza kasası; gerisi Tanımlar'dan eklenir. */
+  function freshBooks() {
+    if (!CLOUD) return F.demoBooks();
+    const b = F.createBooks({ tenant: BOOT.tenantId || 'isletme', today: START, company: COMPANY });
+    const v = BOOT.vitrin || {};
+    b.branches[0].label = BOOT.branchLabel || 'Mağaza';
+    if (LIMITED) {
+      if (Array.isArray(v.branches) && v.branches.length) b.branches = v.branches.map((x) => ({ ...x, active: true }));
+      return b;
+    }
+    F.saveMoneyAccount(b, { newId: 'cash-store', label: 'Mağaza kasası', kind: 'cash', limit: 0 });
+    b.branches[0].cashAccount = 'cash-store';
+    return b;
+  }
+  function loadBooks() {
+    const b = SAVED.books || freshBooks();
+    if (CLOUD && START > b.today) b.today = START;
+    return b;
+  }
+  function loadStock() {
+    if (LIMITED) return { revision: 0, applied: [], operations: [], items: (BOOT.vitrin?.stock || []).map((x) => ({ ...x })) };
+    return SAVED.stock || (CLOUD ? { revision: 0, applied: [], operations: [], items: [] } : I.inventorySeed());
+  }
   const { tl, esc, dateTR, monthTR, parseTL, formatInput } = H;
   const root = document.getElementById('kuzmos-app');
   const main = root.querySelector('#kz-main');
@@ -10,10 +47,10 @@
 
   // ───────────────────────── durum ─────────────────────────
   const S = {
-    books: F.demoBooks(),
-    stock: I.inventorySeed(),
-    role: 'admin',
-    panel: 'finance',
+    books: loadBooks(),
+    stock: loadStock(),
+    role: H.ROLE_PANELS[BOOT.role] ? BOOT.role : CLOUD ? 'staff' : 'admin',
+    panel: CLOUD && BOOT.role === 'admin' ? 'manager' : 'finance',
     fin: 'overview',
     flash: null,
     doc: null,
@@ -22,17 +59,17 @@
     payFilter: 'open',
     payKind: 'all',
     paySearch: '',
-    cal: { month: '2026-11', day: '' },
+    cal: { month: monthOf(START), day: '' },
     partyId: '',
-    accountId: 'bank-garanti',
-    accRange: { from: '2026-11-01', to: '' },
+    accountId: '',
+    accRange: { from: monthOf(START) + '-01', to: '' },
     accAction: '',
-    report: { tab: 'compare', from: '2026-11-01', to: '2026-11-30', branch: '', period: '2026-11', budgetBranch: '' },
+    report: { tab: 'compare', from: monthOf(START) + '-01', to: monthEnd(monthOf(START)), branch: '', period: monthOf(START), budgetBranch: '' },
     defs: 'parties',
     editDef: '',
     reviewId: '',
     inv: { view: 'eyewear', importPlan: null, manualKind: 'Gozluk' },
-    staff: { barcode: '8680000001041', product: null, frame: null, ready: false, pending: null, nonce: '' },
+    staff: { barcode: CLOUD ? '' : '8680000001041', product: null, frame: null, ready: false, pending: null, nonce: '' },
     users: [],
     quickParty: false,
     files: {},
@@ -42,24 +79,43 @@
     pettyCat: {},
     stockAction: '',
     // Föydeki AUTO_NOTIFY_START ile aynı: bu tarihten önce açılmış siparişlere geriye dönük mail atılmaz.
-    notify: N.createNotifier({ startDate: '2026-10-31' }),
+    notify: SAVED.notify || N.createNotifier({ startDate: CLOUD ? START : '2026-10-31', senderName: COMPANY }),
     mailPreview: '',
     // Tablet (NFC / SoftPOS) tahsilatı: mağaza bazlı ayar + oturum içi işlem günlüğü
-    payCfg: {},
+    payCfg: SAVED.payCfg || {},
     termEditBranch: '',
     termDraft: null,
     term: { orderId: '', amount: '', installments: '1', customer: '', state: '', intent: null, result: null },
     // Föyde kartla girilip henüz tabletten çekilmemiş ödemeler: [{collectionId, orderId, orderNo, customer, amount, installments}]
-    awaitCard: [],
-    termLog: P.createTerminalLog(),
+    awaitCard: SAVED.awaitCard || [],
+    termLog: SAVED.termLog || P.createTerminalLog(),
     // SGK Medula: önizlemede demo adaptör; tarife ÖRNEK tutardır, Ayarlar › Medula'dan değiştirilir
-    medula: M.createMedulaState({ tariff: { 'uzak-cam': 15000, 'yakin-cam': 15000, cerceve: 10000 } }),
+    medula: SAVED.medula || M.createMedulaState({ tariff: { 'uzak-cam': 15000, 'yakin-cam': 15000, cerceve: 10000 } }),
     medMode: 'demo',
     medAdapter: M.demoAdapter(),
     med: { tc: '', receteNo: '', q: null, orderId: '', busy: false, err: '' },
   };
   const today = () => S.books.today;
   S.accRange.to = today();
+  S.accountId = S.books.accounts.find((a) => a.kind === 'bank' && a.active !== false)?.id || S.books.accounts[0]?.id || '';
+  /** Kalıcı durum: bulutta kaydedilen her şey (ekran seçimleri hariç). */
+  const persistable = () => ({ v: 1, books: S.books, stock: S.stock, notify: S.notify, payCfg: S.payCfg, awaitCard: S.awaitCard, termLog: S.termLog, medula: S.medula, medMode: S.medMode, formCfg: S.formCfg });
+  if (SAVED.medMode) S.medMode = SAVED.medMode;
+  /** Föyün işletmeye özel ayarları (alt başlık, web adresi, primden muaf kişiler). Personel vitrinden alır. */
+  S.formCfg = { alt: '', web: '', primMuaf: [], ...(LIMITED ? BOOT.vitrin?.formCfg : SAVED.formCfg) };
+  /** Satış ekranının gördüğü özet (maliyet yok): satılabilir stok, şubeler ve satış temsilcileri. */
+  const vitrin = () => ({
+    branches: S.books.branches.filter((x) => x.active !== false).map((x) => ({ id: x.id, label: x.label, kind: x.kind, sellers: x.sellers || [], stockFrom: x.stockFrom || '' })),
+    stock: S.stock.items.map(({ cost, ...x }) => x),
+    formCfg: S.formCfg,
+  });
+  const firstAccount = (kind) => S.books.accounts.find((a) => a.kind === kind && a.active !== false)?.id || '';
+  const branchCash = (br) => br?.cashAccount || firstAccount('cash');
+  const storeLabel = () => S.books.branches.find((x) => x.id === F.defaultBranch(S.books))?.label || BOOT.branchLabel || 'Mağaza';
+  const sellerNames = () => [...new Set([...S.books.branches.flatMap((x) => x.sellers || []), ...(BOOT.userName ? [BOOT.userName] : [])])];
+  /** E-posta: bulutta gönderim servisi bağlanana kadar mailler kutuda bekler; demoda gönderilmiş sayılır. */
+  const demoSender = () => ({ ok: true, demo: true });
+  const deliverMail = () => { if (!CLOUD) N.deliver(S.notify, demoSender); };
 
   // ───────────────────────── küçük bileşenler ─────────────────────────
   const ICONS = {
@@ -189,7 +245,7 @@
     const b = S.books;
     const brId = (label) => (b.branches.find((x) => x.label.toLocaleLowerCase('tr-TR').startsWith(String(label).toLocaleLowerCase('tr-TR'))) || { id: F.defaultBranch(b) }).id;
     for (const it of b.stock.items) {
-      if (!S.stock.items.some((x) => x.sku === it.sku)) S.stock.items.push({ kind: /^CAM/.test(it.sku) ? 'opticalLens' : /^LEN/.test(it.sku) ? 'contactLens' : 'eyewear', brand: it.label, model: '', color: '', colorCode: '', eyeSize: '', bridge: '', temple: '', power: '', category: it.category || 'Optik Çerçeve', sku: it.sku, barcode: '', branch: 'Atrium', qty: 0, reserved: 0, price: 0 });
+      if (!S.stock.items.some((x) => x.sku === it.sku)) S.stock.items.push({ kind: /^CAM/.test(it.sku) ? 'opticalLens' : /^LEN/.test(it.sku) ? 'contactLens' : 'eyewear', brand: it.label, model: '', color: '', colorCode: '', eyeSize: '', bridge: '', temple: '', power: '', category: it.category || 'Optik Çerçeve', sku: it.sku, barcode: '', branch: storeLabel(), qty: 0, reserved: 0, price: 0 });
     }
     for (const x of S.stock.items) {
       if (!b.stock.items.some((i) => i.sku === x.sku)) continue;
@@ -232,7 +288,7 @@
     if (!H.canPanel(S.role, S.panel) && !(S.panel === 'users' && S.role === 'admin')) S.panel = H.ROLE_PANELS[S.role][0];
     root.querySelector('#kz-today').textContent = 'Çalışma günü: ' + dateTR(today(), { year: true, weekday: true });
     const roleSel = root.querySelector('#kz-role');
-    roleSel.innerHTML = Object.entries(H.ROLE_LABELS).map(([v, t]) => '<option value="' + v + '"' + (v === S.role ? ' selected' : '') + '>' + t + '</option>').join('');
+    if (roleSel) roleSel.innerHTML = Object.entries(H.ROLE_LABELS).map(([v, t]) => '<option value="' + v + '"' + (v === S.role ? ' selected' : '') + '>' + t + '</option>').join('');
     root.querySelector('#kz-tabs').innerHTML = PANELS.filter(([p]) => H.canPanel(S.role, p)).map(([p, t, i]) => btn('panel', ic(i) + '<span>' + t + '</span>', { data: { v: p }, pressed: p === S.panel || (p === 'manager' && S.panel === 'users') })).join('');
 
     const fl = S.flash ? '<div class="flash ' + (S.flash.kind === 'err' ? 'err' : '') + '" role="status"><span>' + esc(S.flash.text) + '</span>' + btn('dismiss', '✕', { cls: 'ghost' }) + '</div>' : '';
@@ -242,6 +298,7 @@
     showStaffFrame(S.panel === 'staff' && S.staffView === 'form');
     if (S.panel === 'finance' && S.fin === 'new') refreshDocPreview();
     if (S.panel === 'finance' && S.pay) refreshPayPreview();
+    BOOT.onChange?.();
   }
 
   /** Dar alanda tablo satırları "etiket: değer" kartına dönüşür (CSS container query); etiketler başlıktan kopyalanır. */
@@ -395,11 +452,11 @@
 
   function newDocDraft(ui, extra = {}) {
     const d = {
-      ui, partyId: '', docNo: '', date: S.books?.today || '2026-11-25', due: '', categoryId: '', net: '', vatRate: '20', vat: '', wh: '0', vatWithheld: '', stopaj: '0', incomeWithheld: '', note: '',
-      payMode: 'plan', planMethod: 'transfer', planAccount: '', payMethod: 'transfer', payAccount: 'bank-garanti', payDate: S.books?.today || '2026-11-25', payRef: '', insNo: '', insMaturity: '',
+      ui, partyId: '', docNo: '', date: S.books?.today || START, due: '', categoryId: '', net: '', vatRate: '20', vat: '', wh: '0', vatWithheld: '', stopaj: '0', incomeWithheld: '', note: '',
+      payMode: 'plan', planMethod: 'transfer', planAccount: '', payMethod: 'transfer', payAccount: firstAccount('bank'), payDate: S.books?.today || START, payRef: '', insNo: '', insMaturity: '',
       period: '', gross: '', employeeSgk: '', employerSgk: '', incomeTax: '', stampTax: '',
       taxType: 'MUHTASAR', amount: '', penalty: '', outputVat: '', inputVat: '', carriedVat: '',
-      principal: '', interest: '', bsmv: '', cardId: 'card-garanti', total: '', minimum: '', explainAmount: '', explainCategory: 'interest',
+      principal: '', interest: '', bsmv: '', cardId: firstAccount('card'), total: '', minimum: '', explainAmount: '', explainCategory: 'interest',
       beneficiary: '', purpose: '', label: '', expectedId: '',
       branchId: ['tax', 'loan', 'card'].includes(ui) ? (S.books.branches.find((x) => x.kind === 'hq') || {}).id || F.defaultBranch(S.books) : F.defaultBranch(S.books),
       lines: [], receiptId: '', schedMode: 'single', schedCount: '3', schedFirst: '', schedEvery: '1', attachments: [],
@@ -865,13 +922,13 @@
   function accActionForm(action, sel) {
     const banks = activeAccounts(['bank', 'cash']);
     if (action === 'transfer')
-      return '<form class="drawer" data-form="transfer"><header><h3>Hesaplar arası virman</h3>' + btn('acc-action', '✕', { cls: 'small', data: { v: '' } }) + '</header><div class="pad form three">' + field('Çıkan hesap', select('from', banks.map((a) => [a.id, a.label + ' · ' + tl(F.balance(S.books, a.id))]), 'bank-is')) + field('Giren hesap', select('to', banks.map((a) => [a.id, a.label]), 'bank-garanti')) + field('Tutar *', money('amount', '')) + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Açıklama', input('note', '', 'maxlength="80"')) + '</div><div id="act-error" class="error"></div><div class="savebar"><span>Toplam nakdi, gelir ve gideri değiştirmez; nakit akışında “iç transfer” olarak ayrılır.</span><button class="primary" type="submit">Virmanı kaydet</button></div></form>';
+      return '<form class="drawer" data-form="transfer"><header><h3>Hesaplar arası virman</h3>' + btn('acc-action', '✕', { cls: 'small', data: { v: '' } }) + '</header><div class="pad form three">' + field('Çıkan hesap', select('from', banks.map((a) => [a.id, a.label + ' · ' + tl(F.balance(S.books, a.id))]), banks[0]?.id || '')) + field('Giren hesap', select('to', banks.map((a) => [a.id, a.label]), firstAccount('bank'))) + field('Tutar *', money('amount', '')) + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Açıklama', input('note', '', 'maxlength="80"')) + '</div><div id="act-error" class="error"></div><div class="savebar"><span>Toplam nakdi, gelir ve gideri değiştirmez; nakit akışında “iç transfer” olarak ayrılır.</span><button class="primary" type="submit">Virmanı kaydet</button></div></form>';
     if (action === 'pos') {
       const pos = activeAccounts(['pos']);
       const pid = S.posPrefill || pos.find((a) => F.balance(S.books, a.id) > 0)?.id || pos[0]?.id;
       const pa = S.books.accounts.find((a) => a.id === pid);
       const pp = pid ? F.posPending(S.books, pid) : { due: 0, dueFee: null };
-      return '<form class="drawer" data-form="pos"><header><h3>POS tahsilatı bankaya geçti</h3>' + btn('acc-action', '✕', { cls: 'small', data: { v: '' } }) + '</header><div class="pad form three">' + field('POS hesabı', select('posId', pos.map((a) => [a.id, a.label + ' · bekleyen ' + tl(F.balance(S.books, a.id))]), pid)) + field('Banka', select('bankId', activeAccounts(['bank']).map((a) => [a.id, a.label]), pa?.pos?.bankId || 'bank-garanti')) + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Brüt tutar *', money('gross', formatInput(pp.due || F.balance(S.books, pid || '')))) + field('Komisyon', money('fee', pp.dueFee ? formatInput(pp.dueFee) : ''), { hint: pp.dueFee ? 'Tanımlı orana göre tahmin; ekstredeki gerçek kesintiyle düzeltin' : 'Banka ekstresindeki kesinti' }) + '</div><div id="act-error" class="error"></div><div class="savebar"><span>Net tutar bankaya girer, komisyon finansman gideri olur. Satış hasılatı değişmez.</span><button class="primary" type="submit">Kaydet</button></div></form>';
+      return '<form class="drawer" data-form="pos"><header><h3>POS tahsilatı bankaya geçti</h3>' + btn('acc-action', '✕', { cls: 'small', data: { v: '' } }) + '</header><div class="pad form three">' + field('POS hesabı', select('posId', pos.map((a) => [a.id, a.label + ' · bekleyen ' + tl(F.balance(S.books, a.id))]), pid)) + field('Banka', select('bankId', activeAccounts(['bank']).map((a) => [a.id, a.label]), pa?.pos?.bankId || firstAccount('bank'))) + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Brüt tutar *', money('gross', formatInput(pp.due || F.balance(S.books, pid || '')))) + field('Komisyon', money('fee', pp.dueFee ? formatInput(pp.dueFee) : ''), { hint: pp.dueFee ? 'Tanımlı orana göre tahmin; ekstredeki gerçek kesintiyle düzeltin' : 'Banka ekstresindeki kesinti' }) + '</div><div id="act-error" class="error"></div><div class="savebar"><span>Net tutar bankaya girer, komisyon finansman gideri olur. Satış hasılatı değişmez.</span><button class="primary" type="submit">Kaydet</button></div></form>';
     }
     return '<form class="drawer" data-form="reconcile"><header><h3>Ekstre mutabakatı · ' + esc(sel.label) + '</h3>' + btn('acc-action', '✕', { cls: 'small', data: { v: '' } }) + '</header><div class="pad form three">' + field('Hesap', select('accountId', S.books.accounts.filter((a) => a.active).map((a) => [a.id, a.label]), sel.id)) + field('Ekstre tarihi', input('date', today(), 'type="date" max="' + today() + '"')) + field('Ekstredeki bakiye *', money('balance', formatInput(F.balance(S.books, sel.id))), { hint: sel.kind === 'card' ? 'Kartta borç tutarı' : 'Bankanın gösterdiği bakiye' }) + '</div><div id="act-error" class="error"></div><div class="savebar"><span>Sistem bakiyesiyle karşılaştırılır; fark kapanış kontrolünde görünür.</span><button class="primary" type="submit">Karşılaştır</button></div></form>';
   }
@@ -909,7 +966,7 @@
       }), { empty: 'Henüz föyden sipariş gelmedi. Personel · Sipariş ekranında föyü kaydedince burada görünür.' }), { sub: 'Föydeki tahsilatlar, kayıt anında kasa / POS hesabına işlenir. Aynı kayıt tekrar kaydedilirse çift tahsilat oluşmaz.' }) +
       card('POS → banka', pos.length ? table(['POS', 'Taksit / valör', '#Bekleyen', '#Valörü gelen', '#Tahmini komisyon', 'Mod', ''], pos.map(({ a, p }) => '<tr>' + td('<b>' + esc(a.label) + '</b>', a.pos?.bankId ? '→ ' + esc(accLabel(a.pos.bankId)) : '') + td(p.rows.map((c) => (c.installments > 1 ? c.installments + ' taksit' : 'tek çekim') + ' ' + tl(c.open)).join(' · '), 'Valör ' + (a.pos?.settleDays ?? 1) + ' gün') + tdn(tl(p.gross)) + tdn(tl(p.due)) + tdn(p.dueFee === null ? '<small>oran tanımsız</small>' : tl(p.dueFee)) + td(a.pos?.auto ? tag('Otomatik', 'info') : tag('Elle (ekstreden)', '')) + '<td class="num">' + (a.pos?.auto ? btn('pos-auto', 'Valörü geleni aktar', { cls: 'small primary', data: { id: a.id }, disabled: !p.due }) + ' ' : '') + btn('pos-manual', 'Ekstreden gir', { cls: 'small', data: { id: a.id } }) + '</td></tr>')) : '<div class="empty">Bekleyen POS tahsilatı yok.</div>', { sub: 'Komisyon her banka ve taksitte farklı; ertesi gün hesaba geçen tutardan muhasebeci girer. Oranlar tanımlıysa tahmin gösterilir; istenen POS için Tanımlar’dan otomatik mod açılabilir.', actions: btn('defs-go', 'POS oranları', { cls: 'small', data: { v: 'accounts' } }) }) +
       '<div class="grid2">' + card('Föy dışı tahsilatlar', table(['Tarih', 'Açıklama', 'Şube', 'Hesap', '#Tutar', 'Durum', ''], manual.map((c) => '<tr>' + td(dateTR(c.date)) + td(esc(c.orderNo || '—'), esc(c.customer || '')) + td(esc(branchLabel(c.branchId))) + td(esc(accLabel(c.accountId)) + (c.source === 'terminal' ? ' ' + tag('Tablet', 'info') : '')) + tdn(tl(c.gross)) + td(c.delivered ? tag('Hasılat · stok bağlantısız', 'warn') : tag('Avans', 'warn')) + '<td class="num">' + (!c.delivered ? btn('deliver', 'Teslim edildi', { cls: 'small', data: { id: c.id } }) : '') + '</td></tr>')), { sub: 'Föy öncesi gün sonu özetleri. Kalem bilgisi olmadığı için satılan malın maliyeti bağlanamaz.' }) +
-      '<form data-form="collection">' + card('Föy dışı tahsilat gir', '<div class="pad form">' + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Şube', select('branchId', branchOptions(), F.defaultBranch(b))) + field('Hesap', select('accountId', activeAccounts(['cash', 'pos', 'bank']).map((a) => [a.id, a.label]), 'cash-store')) + field('Taksit (POS)', select('installments', Array.from({ length: 12 }, (_, i) => [String(i + 1), i ? i + 1 + ' taksit' : 'Tek çekim']), '1')) + field('Tahsil edilen (KDV dahil) *', money('gross', '')) + field('KDV oranı', select('vatRate', [['10', '%10'], ['20', '%20'], ['1', '%1'], ['0', '%0']], '10')) + field('Açıklama', input('orderNo', '', 'maxlength="30"')) + field('Müşteri', input('customer', '', 'maxlength="60"')) + '<label class="f wide" style="flex-direction:row;align-items:center;gap:8px;color:var(--text)"><input type="checkbox" name="delivered" value="1" style="width:auto"> Ürün teslim edildi (hasılat)</label></div><div id="col-error" class="error"></div><div class="savebar"><span>Tercihen satışı föyden girin; maliyet ve stok otomatik bağlanır.</span><button class="primary" type="submit">Kaydet</button></div>') + '</form></div>';
+      '<form data-form="collection">' + card('Föy dışı tahsilat gir', '<div class="pad form">' + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Şube', select('branchId', branchOptions(), F.defaultBranch(b))) + field('Hesap', select('accountId', activeAccounts(['cash', 'pos', 'bank']).map((a) => [a.id, a.label]), firstAccount('cash'))) + field('Taksit (POS)', select('installments', Array.from({ length: 12 }, (_, i) => [String(i + 1), i ? i + 1 + ' taksit' : 'Tek çekim']), '1')) + field('Tahsil edilen (KDV dahil) *', money('gross', '')) + field('KDV oranı', select('vatRate', [['10', '%10'], ['20', '%20'], ['1', '%1'], ['0', '%0']], '10')) + field('Açıklama', input('orderNo', '', 'maxlength="30"')) + field('Müşteri', input('customer', '', 'maxlength="60"')) + '<label class="f wide" style="flex-direction:row;align-items:center;gap:8px;color:var(--text)"><input type="checkbox" name="delivered" value="1" style="width:auto"> Ürün teslim edildi (hasılat)</label></div><div id="col-error" class="error"></div><div class="savebar"><span>Tercihen satışı föyden girin; maliyet ve stok otomatik bağlanır.</span><button class="primary" type="submit">Kaydet</button></div>') + '</form></div>';
   }
   function returnDrawer() {
     const o = S.books.orders.find((x) => x.id === S.ret.orderId);
@@ -919,7 +976,7 @@
     const accs = activeAccounts(['cash', 'bank', 'pos']);
     return '<form class="drawer" data-form="return"><header><div><h3>' + (o.delivered ? 'Satış iadesi · ' : 'Sipariş iptali / kapora iadesi · ') + esc(o.no) + '</h3><p class="small muted">' + esc(o.customer) + ' · ' + tl(o.total) + (o.delivered ? '' : ' · tahsil edilen kapora ' + tl(o.collected)) + '</p></div>' + btn('close-return', '✕ Kapat', { cls: 'small' }) + '</header>' +
       (o.delivered ? '<div class="tbl"><table><thead><tr><th>Ürün</th><th class="num">Satılan</th><th class="num">İade edilmiş</th><th class="num">Satır tutarı</th><th>İade adedi</th></tr></thead><tbody>' + o.lines.map((l, i) => '<tr>' + td(esc(l.label), l.sku ? esc(l.sku) + ' · stoğa geri girer' : 'SKU yok · stok etkisi yok') + tdn(l.qty) + tdn(returned(i)) + tdn(tl(l.gross)) + '<td><input name="q' + i + '" type="number" min="0" max="' + (l.qty - returned(i)) + '" value="0" style="width:90px"' + (l.qty - returned(i) ? '' : ' disabled') + '></td></tr>').join('') + '</tbody></table></div>' : '') +
-      '<div class="pad form three">' + field('Para iadesi tutarı', money('refund', o.delivered ? '' : formatInput(Math.max(0, credit))), { hint: o.delivered ? 'Ürün tutarına kadar; boş bırakılırsa müşteri alacağı olarak kalır' : 'En fazla tahsil edilen kapora' }) + field('İade hesabı', select('accountId', accs.map((a) => [a.id, a.label]), 'cash-store'), { hint: 'Kartla ödendiyse POS iadesi seçin' }) + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Neden *', input('reason', '', 'maxlength="120" required'), { wide: true }) + (o.delivered ? '<label class="f wide" style="flex-direction:row;align-items:center;gap:8px;color:var(--text)"><input type="checkbox" name="restock" value="1" checked style="width:auto"> İade ürün satılabilir; stoğa geri al (hasarlıysa işareti kaldırın)</label>' : '') + '</div><div id="ret-error" class="error"></div><div class="savebar"><span>' + (o.delivered ? 'Satıştan iadeler (610) ve KDV düzeltmesi; stok teslimdeki maliyetle geri girer. Asıl satış silinmez.' : 'Kapora avansı kapanır; hasılat ve stok etkilenmez.') + '</span><button class="primary" type="submit">' + (o.delivered ? 'İadeyi kaydet' : 'İptal et ve iade et') + '</button></div></form>';
+      '<div class="pad form three">' + field('Para iadesi tutarı', money('refund', o.delivered ? '' : formatInput(Math.max(0, credit))), { hint: o.delivered ? 'Ürün tutarına kadar; boş bırakılırsa müşteri alacağı olarak kalır' : 'En fazla tahsil edilen kapora' }) + field('İade hesabı', select('accountId', accs.map((a) => [a.id, a.label]), firstAccount('cash')), { hint: 'Kartla ödendiyse POS iadesi seçin' }) + field('Tarih', input('date', today(), 'type="date" max="' + today() + '"')) + field('Neden *', input('reason', '', 'maxlength="120" required'), { wide: true }) + (o.delivered ? '<label class="f wide" style="flex-direction:row;align-items:center;gap:8px;color:var(--text)"><input type="checkbox" name="restock" value="1" checked style="width:auto"> İade ürün satılabilir; stoğa geri al (hasarlıysa işareti kaldırın)</label>' : '') + '</div><div id="ret-error" class="error"></div><div class="savebar"><span>' + (o.delivered ? 'Satıştan iadeler (610) ve KDV düzeltmesi; stok teslimdeki maliyetle geri girer. Asıl satış silinmez.' : 'Kapora avansı kapanır; hasılat ve stok etkilenmez.') + '</span><button class="primary" type="submit">' + (o.delivered ? 'İadeyi kaydet' : 'İptal et ve iade et') + '</button></div></form>';
   }
 
   // ───────────────────────── Stok & maliyet ─────────────────────────
@@ -1080,8 +1137,9 @@
     if (col === 'parties') form = field('Ad *', input('label', item?.label || '', 'maxlength="100" required')) + (item ? field('Tür', '<input readonly value="' + esc(F.PARTY_TYPES[item.type]) + '">') : field('Tür *', select('type', Object.entries(F.PARTY_TYPES).filter(([k]) => !['public', 'staff'].includes(k)), 'supplier'))) + field('VKN / TCKN', input('taxNo', item?.taxNo || '', 'maxlength="11" inputmode="numeric"')) + field('Varsayılan gider kategorisi', select('defaultCategory', [['', '—'], ...b.categories.filter((c) => c.active).map((c) => [c.id, c.label])], item?.defaultCategory || ''));
     if (col === 'categories') form = field('Ad *', input('label', item?.label || '', 'maxlength="100" required')) + (item ? field('Grup', '<input readonly value="' + esc(F.PL_GROUPS[item.pl]) + '">') : field('Gelir tablosu grubu *', select('pl', Object.entries(F.PL_GROUPS), 'opex')));
     if (col === 'accounts') form = field('Ad *', input('label', item?.label || '', 'maxlength="100" required')) + (item ? field('Tür', '<input readonly value="' + esc(F.MONEY_KINDS[item.kind]) + '">') : field('Hesap türü *', select('kind', Object.entries(F.MONEY_KINDS), 'bank'))) + field('IBAN / kart son 4', input('iban', item?.iban || '', 'maxlength="40"')) + (!item || ['card', 'bank'].includes(item.kind) ? field('Kart / KMH limiti', money('limit', formatInput(item?.limit || 0)), { hint: 'Banka için KMH limiti: hesap bu kadar eksiye düşebilir' }) : '') +
+      (item?.kind !== 'pos' && !(item && b.commands['opening-' + item.id]) ? field('Açılış bakiyesi', money('opening', ''), { hint: 'Kuzmos’a başladığınız gün hesapta olan para. Kart için ödenmemiş borç. Bir kez girilir.' }) + field('Açılış tarihi', input('openingDate', today(), 'type="date" max="' + today() + '"')) : '') +
       (item?.kind === 'pos' ? '<fieldset class="wide"><legend>POS ayarları</legend><div class="form three">' + field('Hesaba geçtiği banka', select('posBank', [['', '—'], ...activeAccounts(['bank']).map((a) => [a.id, a.label])], item.pos?.bankId || '')) + field('Valör (gün)', input('settleDays', String(item.pos?.settleDays ?? 1), 'type="number" min="0" max="60"')) + '<label class="f" style="flex-direction:row;align-items:center;gap:8px;color:var(--text)"><input type="checkbox" name="auto" value="1" style="width:auto"' + (item.pos?.auto ? ' checked' : '') + '> Otomatik hesapla (orana göre bankaya aktar)</label>' + Array.from({ length: 12 }, (_, i) => field((i ? i + 1 + ' taksit' : 'Tek çekim') + ' komisyon %', input('rate' + (i + 1), pctText(item.pos?.rates?.[i + 1]), 'inputmode="decimal" placeholder="—"'))).join('') + '</div><p class="small muted" style="margin-top:8px">Oran boşsa o taksit için tahmin yapılmaz. Otomatik kapalıyken komisyon her zaman ekstreden elle girilir; oranlar sadece kontrol amaçlıdır.</p></fieldset>' : '');
-    if (col === 'branches') form = field('Ad *', input('label', item?.label || '', 'maxlength="100" required')) + (item ? field('Tür', '<input readonly value="' + esc(F.BRANCH_KINDS[item.kind]) + '">') : field('Tür *', select('kind', Object.entries(F.BRANCH_KINDS), 'store'))) + field('Bu şubeye yazılacak satış temsilcileri', input('sellers', (item?.sellers || []).join(', '), 'maxlength="200" placeholder="Örn. Fahri Can, İnternet"'), { hint: 'Föydeki temsilci adı bunlardan birini içeriyorsa satış bu şubeye yazılır' }) + field('Stok hangi depodan düşsün', select('stockFrom', [['', 'Kendi deposu'], ...b.branches.filter((x) => x.id !== item?.id).map((x) => [x.id, x.label])], item?.stockFrom || '')) + field('Nakit kasası', select('cashAccount', [['', '—'], ...activeAccounts(['cash']).map((a) => [a.id, a.label])], item?.cashAccount || ''));
+    if (col === 'branches') form = field('Ad *', input('label', item?.label || '', 'maxlength="100" required')) + (item ? field('Tür', '<input readonly value="' + esc(F.BRANCH_KINDS[item.kind]) + '">') : field('Tür *', select('kind', Object.entries(F.BRANCH_KINDS), 'store'))) + field('Bu şubeye yazılacak satış temsilcileri', input('sellers', (item?.sellers || []).join(', '), 'maxlength="200" placeholder="Örn. Ayşe, Mehmet, İnternet"'), { hint: 'Föydeki temsilci adı bunlardan birini içeriyorsa satış bu şubeye yazılır' }) + field('Stok hangi depodan düşsün', select('stockFrom', [['', 'Kendi deposu'], ...b.branches.filter((x) => x.id !== item?.id).map((x) => [x.id, x.label])], item?.stockFrom || '')) + field('Nakit kasası', select('cashAccount', [['', '—'], ...activeAccounts(['cash']).map((a) => [a.id, a.label])], item?.cashAccount || ''));
     if (col === 'templates') form = field('Ad *', input('label', item?.label || '', 'maxlength="100" required')) + field('Firma *', select('partyId', [['', 'Seçiniz…'], ...partiesOf(['service', 'supplier', 'landlord', 'personal']).map((p) => [p.id, p.label])], item?.partyId || '')) + field('Kategori *', select('categoryId', b.categories.filter((c) => c.active).map((c) => [c.id, c.label]), item?.categoryId || 'rent')) + field('Ayın günü (1–28) *', input('day', item?.day || '5', 'type="number" min="1" max="28"')) + field('Tahmini tutar *', money('amount', formatInput(item?.amount || 0)));
     const typeOf = (x) => (col === 'parties' ? F.PARTY_TYPES[x.type] : col === 'categories' ? F.PL_GROUPS[x.pl] + (x.code ? ' · ' + x.code : '') : col === 'accounts' ? F.MONEY_KINDS[x.kind] + (x.kind === 'pos' ? ' · ' + (x.pos?.auto ? 'otomatik' : 'elle') + (Object.keys(x.pos?.rates || {}).length ? ' · ' + Object.keys(x.pos.rates).length + ' oran' : '') : x.limit ? ' · limit ' + tl(x.limit) : '') : col === 'branches' ? F.BRANCH_KINDS[x.kind] + (x.sellers?.length ? ' · temsilci: ' + x.sellers.join(', ') : '') + (x.stockFrom ? ' · stok: ' + branchLabel(x.stockFrom) : '') : partyLabel(x.partyId) + ' · her ayın ' + x.day + '’i · ' + tl(x.amount));
     return head('Ayarlar', 'Firmalar, kategoriler, hesaplar, şubeler; tablet ödeme ve Medula ayarları.') + chips('defs-tab', tabs, col) +
@@ -1090,6 +1148,21 @@
   }
 
   // ───────────────────────── Yönetici paneli ─────────────────────────
+  /** Yeni işletme için ilk adımlar; tamamlananlar işaretlenir, hepsi bitince kart kaybolur. */
+  function gettingStarted() {
+    if (!CLOUD || S.role !== 'admin') return '';
+    const b = S.books;
+    const steps = [
+      [b.accounts.some((a) => a.kind === 'bank') && b.entries.some((e) => e.kind === 'opening'), 'Banka, kasa ve kart hesaplarınızı açılış bakiyeleriyle girin', btn('defs-go', 'Hesaplar →', { cls: 'small', data: { v: 'accounts' } })],
+      [b.branches.some((x) => (x.sellers || []).length), 'Satış temsilcilerini şubeye ekleyin (föyde seçilir)', btn('defs-go', 'Şubeler →', { cls: 'small', data: { v: 'branches' } })],
+      [b.parties.some((p) => p.type === 'supplier'), 'Tedarikçilerinizi tanımlayın', btn('defs-go', 'Firmalar →', { cls: 'small', data: { v: 'parties' } })],
+      [S.stock.items.length > 0, 'Stoğu Excel şablonuyla veya elle yükleyin', btn('panel', 'Stok →', { cls: 'small', data: { v: 'inventory' } })],
+      [(BOOT.userCount || 1) > 1, 'Muhasebe ve satış personeli için kullanıcı açın', btn('panel', 'Kullanıcılar →', { cls: 'small', data: { v: 'users' } })],
+    ];
+    const done = steps.filter((x) => x[0]).length;
+    if (done === steps.length) return '';
+    return card('Başlarken · ' + done + '/' + steps.length, '<div class="list">' + steps.map(([ok, t, a]) => '<div><span>' + (ok ? '✓ ' : '○ ') + (ok ? '<s class="muted">' + t + '</s>' : '<b>' + t + '</b>') + '</span>' + (ok ? '' : a) + '</div>').join('') + '</div>', { sub: 'Bu adımlar tamamlanınca finans, stok ve satış raporları gerçek verinizle dolar.' });
+  }
   function managerScreen() {
     const b = S.books;
     const month = today().slice(0, 7);
@@ -1098,16 +1171,17 @@
     const cash = F.moneyBalances(b).filter((a) => ['bank', 'cash'].includes(a.kind)).reduce((s, a) => s + a.balance, 0);
     const open = F.openItems(b);
     const low = S.stock.items.filter((x) => x.qty - x.reserved <= 2);
-    return head('Mağaza özeti', dateTR(today(), { year: true, weekday: true }) + ' · Damla Kuz Optik · Atrium', btn('panel', 'Kullanıcılar & roller', { data: { v: 'users' } }) + btn('go-fin', 'Finansa git →', { cls: 'primary', data: { v: 'overview' } })) +
-      quickActions() +
+    return head('Mağaza özeti', dateTR(today(), { year: true, weekday: true }) + ' · ' + esc(COMPANY) + ' · ' + esc(storeLabel()), btn('panel', 'Kullanıcılar & roller', { data: { v: 'users' } }) + btn('go-fin', 'Finansa git →', { cls: 'primary', data: { v: 'overview' } })) +
+      gettingStarted() + quickActions() +
       '<div class="kpis">' + kpi('Bu ay net satış', tl(pl.sales), 'KDV hariç, teslim edilen', 'hl') + kpi('Brüt kâr', tl(pl.grossProfit), pl.sales ? '%' + ((pl.grossProfit / pl.sales) * 100).toFixed(1) + ' · SMM ' + tl(pl.cogs) : '') + kpi('Bu ay gider', tl(pl.expenses), 'Belgeye göre (stok alımı hariç)') + kpi('30 gün sonra tahmini', tl(pj.end), 'En düşük ' + tl(pj.min.balance), pj.min.balance < 0 ? 'bad' : '') + '</div>' +
       '<div class="grid2">' + card('Nakit projeksiyonu', projectionChart(pj), { actions: btn('go-fin', 'Takvim →', { cls: 'ghost', data: { v: 'calendar' } }) }) +
       card('Yaklaşan ödemeler', '<div class="list">' + open.slice(0, 7).map((o) => '<div><span><b>' + esc(o.partyLabel) + '</b><small>' + dateTR(o.plan?.date || o.due) + ' · ' + esc(kindLabel(o.kind)) + '</small></span><span class="row"><b class="num">' + tl(o.remaining) + '</b>' + tag(o.status, statusTone(o.status)) + '</span></div>').join('') + '</div>', { actions: btn('go-fin', 'Ödemeler →', { cls: 'ghost', data: { v: 'payables' } }) }) + '</div>' +
       card('Şubeler · ' + monthTR(month), '<div class="three" style="padding:14px 16px 0">' + F.branchPL(b, { from: month + '-01', to: today() }).rows.map((r) => '<div><small>' + esc(r.branch.label) + '</small><strong class="' + (r.pl.result < 0 ? 'neg' : '') + '">' + tl(r.pl.result) + '</strong><p>Satış ' + tl(r.pl.sales) + ' · brüt kâr ' + tl(r.pl.grossProfit) + ' · gider ' + tl(r.pl.expenses) + '</p></div>').join('') + '</div>', { actions: btn('go-report', 'Şube raporu →', { cls: 'ghost' }) }) +
       '<div class="grid2e">' + card('Stok özeti', table(['Ürün', 'SKU', '#Stok', '#Rezerve', '#Satılabilir'], S.stock.items.map((x) => '<tr>' + td(esc(x.brand + ' ' + x.model), esc([x.color, x.power].filter(Boolean).join(' · '))) + td(esc(x.sku)) + tdn(x.qty) + tdn(x.reserved) + tdn(x.qty - x.reserved, x.qty - x.reserved <= 2 ? 'neg' : '') + '</tr>')), { sub: low.length ? low.length + ' üründe satılabilir stok 2 veya altında.' : 'Kritik stok yok.' }) +
-      card('Kim neyi görür?', '<div class="list"><div><span><b>Satış personeli</b><small>Sipariş föyü, müşteri, satılabilir stok</small></span>' + tag('Finans yok', '') + '</div><div><span><b>Muhasebeci</b><small>Belgeler, ödemeler, cariler, banka, raporlar, kapanış</small></span>' + tag('Reçete yok', '') + '</div><div><span><b>Yönetici</b><small>Tüm paneller, tanımlar, stok girişi, kullanıcılar</small></span>' + tag('Tam', 'ok') + '</div></div><p class="note">Demo rol seçimi yalnızca ekranı değiştirir; canlıda yetki sunucuda (Supabase RLS) uygulanır.</p>') + '</div>';
+      card('Kim neyi görür?', '<div class="list"><div><span><b>Satış personeli</b><small>Sipariş föyü, müşteri, satılabilir stok</small></span>' + tag('Finans yok', '') + '</div><div><span><b>Muhasebeci</b><small>Belgeler, ödemeler, cariler, banka, raporlar, kapanış</small></span>' + tag('Reçete yok', '') + '</div><div><span><b>Yönetici</b><small>Tüm paneller, tanımlar, stok girişi, kullanıcılar</small></span>' + tag('Tam', 'ok') + '</div></div><p class="note">' + (CLOUD ? 'Yetki sunucuda uygulanır: satış personeli finans verisini hiç almaz.' : 'Örnek ortamda rol seçimi yalnızca ekranı değiştirir; canlıda yetki sunucuda (Supabase RLS) uygulanır.') + '</p>') + '</div>';
   }
   function usersScreen() {
+    if (CLOUD && BOOT.users) return BOOT.users.screen({ head, card, field, input, select, btn, tag, esc, table, td });
     return head('Kullanıcılar & roller', 'Davet taslağıdır. Gerçek hesap açmaz, e-posta göndermez; Supabase Auth bağlantısı bekleniyor.', btn('panel', '← Yönetici', { data: { v: 'manager' } })) +
       '<div class="grid2"><form data-form="user">' + card('Kullanıcı davet taslağı', '<div class="pad form">' + field('Ad soyad *', input('name', '', 'required maxlength="80"')) + field('E-posta *', input('email', '', 'type="email" required maxlength="120"')) + field('Rol', select('role', Object.entries(H.ROLE_LABELS), 'staff')) + '</div><div id="user-error" class="error"></div><div class="savebar"><span>Taslak yalnızca bu oturumda tutulur.</span><button class="primary" type="submit">Taslağa ekle</button></div>') + '</form>' +
       card('Davet taslakları', S.users.length ? '<div class="list">' + S.users.map((u) => '<div><span>' + esc(u.name) + '<small>' + esc(u.email) + '</small></span>' + tag(H.ROLE_LABELS[u.role] + ' · davet edilmedi', 'warn') + '</div>').join('') + '</div>' : '<div class="empty">Taslak yok.</div>') + '</div>';
@@ -1118,8 +1192,9 @@
     const v = S.staffView;
     const ms = N.summary(S.notify).missing;
     const unm = F.unmatchedTerminal(S.books).length;
-    const views = [['form', 'receipt', 'Sipariş föyü', 0], ['pay', 'nfc', 'Kartla tahsilat', unm], ['medula', 'health', 'SGK / Medula', 0], ['kasa', 'cash', 'Kasa & masraf', 0], ['mail', 'mail', 'Müşteri mailleri', ms]];
-    const sub = { form: 'Föy aynen korunur. Kaydettiğinizde ödeme ve teslim finansa kendiliğinden geçer.', pay: 'Müşterinin kartını tablete dokundurarak ödeme alın. Para mağazanın kendi POS hesabına geçer.', medula: 'SGK’lı gözlük reçetesini sorgulayın, provizyon alın. SGK’nın payı müşterinin borcundan düşülür.', kasa: 'Kasadan yapılan küçük masraflar ve gün sonu sayımı.', mail: 'Sipariş durumu değişince müşteriye giden otomatik mailler.' }[v] || '';
+    const views = LIMITED ? [['form', 'receipt', 'Sipariş föyü', 0]] : [['form', 'receipt', 'Sipariş föyü', 0], ['pay', 'nfc', 'Kartla tahsilat', unm], ['medula', 'health', 'SGK / Medula', 0], ['kasa', 'cash', 'Kasa & masraf', 0], ['mail', 'mail', 'Müşteri mailleri', ms]];
+    if (LIMITED && v !== 'form') S.staffView = 'form';
+    const sub = { form: LIMITED ? 'Siparişi kaydedin; ödeme ve teslim bilgisi muhasebe tarafında finansa işlenir.' : 'Kaydettiğinizde ödeme ve teslim finansa kendiliğinden geçer.', pay: 'Müşterinin kartını tablete dokundurarak ödeme alın. Para mağazanın kendi POS hesabına geçer.', medula: 'SGK’lı gözlük reçetesini sorgulayın, provizyon alın. SGK’nın payı müşterinin borcundan düşülür.', kasa: 'Kasadan yapılan küçük masraflar ve gün sonu sayımı.', mail: 'Sipariş durumu değişince müşteriye giden otomatik mailler.' }[v] || '';
     return head('Satış', sub) + '<div class="seg big">' + views.map(([k, i, t, n]) => btn('staff-view', ic(i) + '<span>' + t + '</span>' + (n ? ' <span class="badge">' + n + '</span>' : ''), { data: { v: k }, pressed: v === k })).join('') + '</div>' +
       (v === 'mail' ? notifyScreen() : v === 'kasa' ? staffKasa() : v === 'pay' ? staffPay() : v === 'medula' ? staffMedula() :
         '<form class="scan" data-form="staff-scan"><input name="barcode" aria-label="Sipariş için barkod" value="' + esc(S.staff.barcode) + '" placeholder="Ürün barkodu okutun"><button type="submit" class="primary">Ürün satırına ekle</button></form>' +
@@ -1135,17 +1210,17 @@
     const pv = n.outbox.find((x) => x.id === S.mailPreview);
     const tone = { sent: 'ok', queued: 'info', failed: 'bad', 'no-email': 'warn', 'invalid-email': 'warn', 'opted-out': '' };
     const types = Object.entries(N.MAIL_TYPES);
-    return '<div class="callout">Sipariş föyünde durum değişince müşteriye otomatik e-posta gider. Mail tasarımları föyün kendi şablonlarıdır. Her sipariş için her mail <b>bir kez</b> gönderilir; aynı kaydı tekrar kaydetmek ikinci maili göndermez. <b>Önizlemede gerçek e-posta gönderilmez</b>, gönderilmiş gibi kaydedilir.</div>' +
+    return '<div class="callout">Sipariş föyünde durum değişince müşteriye otomatik e-posta gider. Mail tasarımları föyün kendi şablonlarıdır. Her sipariş için her mail <b>bir kez</b> gönderilir; aynı kaydı tekrar kaydetmek ikinci maili göndermez. ' + (CLOUD ? '<b>E-posta gönderim servisi henüz bağlı değil:</b> mailler gönderim kutusunda bekler, bağlantı kurulunca gönderilir.' : '<b>Örnek ortamda gerçek e-posta gönderilmez</b>, gönderilmiş gibi kaydedilir.') + '</div>' +
       '<div class="kpis">' + kpi('Gönderildi', String(sm.sent), 'Toplam ' + sm.total + ' mail', 'hl') + kpi('E-posta eksik / hatalı', String(sm.missing), sm.missing ? 'Föyde e-postayı ekleyip kaydedin' : 'Yok', sm.missing ? 'bad' : '') + kpi('Gönderilemedi', String(sm.failed), sm.failed ? 'Otomatik tekrar denenir (3 kez)' : 'Yok') + kpi('Mail istemeyen', String(n.optOut.length), 'müşteri') + '</div>' +
       (pv ? '<section class="drawer"><header><div><h3>' + esc(pv.subject) + '</h3><p class="small muted">Alıcı: ' + esc(pv.to || '—') + ' · ' + esc(N.MAIL_TYPES[pv.type].title) + ' · ' + esc(N.ITEM_STATUS[pv.status]) + '</p></div>' + btn('mail-preview', '✕ Kapat', { cls: 'small', data: { id: '' } }) + '</header><iframe class="mail-frame" sandbox="" title="Mail önizlemesi" srcdoc="' + esc(pv.html) + '"></iframe></section>' : '') +
-      '<div class="grid2"><div>' + card('Gönderim kutusu', items.length ? '<div class="rvlist">' + items.map((it) => '<div class="rvitem" style="cursor:default"><span class="rv-top"><span>' + tag(N.ITEM_STATUS[it.status] + (it.status === 'sent' && it.demo ? ' · önizleme' : ''), tone[it.status]) + (it.manual ? ' ' + tag('Elle', '') : '') + '</span><small>' + esc(new Date(it.createdAt).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })) + '</small></span><span class="rv-label"><b>' + esc(N.MAIL_TYPES[it.type].title) + '</b> · ' + esc(it.no) + ' · ' + esc(it.customer) + '</span><small>' + (it.to ? esc(it.to) : 'E-posta yok') + (it.error ? ' · ' + esc(it.error) : '') + '</small><span class="row" style="gap:6px">' + btn('mail-preview', 'Önizle', { cls: 'small', data: { id: it.id } }) + (it.status === 'sent' || it.status === 'failed' ? btn('mail-resend', 'Tekrar gönder', { cls: 'small', data: { id: it.id } }) : '') + (it.to && N.isEmail(it.to) ? btn('mail-optout', n.optOut.includes(it.to.toLocaleLowerCase('tr-TR')) ? 'Maile izin ver' : 'Bu müşteriye mail gönderme', { cls: 'small ghost', data: { to: it.to } }) : '') + '</span></div>').join('') + '</div>' : '<div class="empty">Henüz mail yok. “Sipariş föyü” sekmesinde e-postası olan bir sipariş kaydedin; durumu “Montaj Yapıldı” ve “Teslim Edildi” yapınca sıradaki mailler gider.</div>') + '</div>' +
+      '<div class="grid2"><div>' + card('Gönderim kutusu', items.length ? '<div class="rvlist">' + items.map((it) => '<div class="rvitem" style="cursor:default"><span class="rv-top"><span>' + tag(N.ITEM_STATUS[it.status] + (it.status === 'sent' && it.demo ? ' · örnek' : ''), tone[it.status]) + (it.manual ? ' ' + tag('Elle', '') : '') + '</span><small>' + esc(new Date(it.createdAt).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })) + '</small></span><span class="rv-label"><b>' + esc(N.MAIL_TYPES[it.type].title) + '</b> · ' + esc(it.no) + ' · ' + esc(it.customer) + '</span><small>' + (it.to ? esc(it.to) : 'E-posta yok') + (it.error ? ' · ' + esc(it.error) : '') + '</small><span class="row" style="gap:6px">' + btn('mail-preview', 'Önizle', { cls: 'small', data: { id: it.id } }) + (it.status === 'sent' || it.status === 'failed' ? btn('mail-resend', 'Tekrar gönder', { cls: 'small', data: { id: it.id } }) : '') + (it.to && N.isEmail(it.to) ? btn('mail-optout', n.optOut.includes(it.to.toLocaleLowerCase('tr-TR')) ? 'Maile izin ver' : 'Bu müşteriye mail gönderme', { cls: 'small ghost', data: { to: it.to } }) : '') + '</span></div>').join('') + '</div>' : '<div class="empty">Henüz mail yok. “Sipariş föyü” sekmesinde e-postası olan bir sipariş kaydedin; durumu “Montaj Yapıldı” ve “Teslim Edildi” yapınca sıradaki mailler gider.</div>') + '</div>' +
       '<div>' + card('Otomatik mailler', '<div class="list">' + types.map(([k, t]) => '<div><span><b>' + esc(t.title) + '</b><small>' + esc(t.when) + '</small></span>' + (admin ? btn('mail-toggle', n.settings.enabled[k] ? 'Açık' : 'Kapalı', { cls: 'small' + (n.settings.enabled[k] ? ' primary' : ''), data: { v: k } }) : tag(n.settings.enabled[k] ? 'Açık' : 'Kapalı', n.settings.enabled[k] ? 'ok' : '')) + '</div>').join('') + '</div><p class="note">“Cam Siparişi Verildi” aşamasında mail gitmez. Bir aşama atlanırsa yalnızca güncel durumun maili gider (ör. satıştan doğrudan teslim → yalnızca teşekkür). ' + esc(n.settings.startDate.split('-').reverse().join('.')) + ' öncesi açılmış siparişlere geriye dönük mail atılmaz.</p>', { sub: admin ? 'Yönetici açıp kapatabilir.' : 'Ayarları yönetici değiştirir.' }) +
-      (admin ? '<form data-form="notify-settings">' + card('Gönderen bilgisi', '<div class="pad form">' + field('Gönderen adı', input('senderName', n.settings.senderName, 'maxlength="60"')) + field('Yanıt adresi (reply-to)', input('replyTo', n.settings.replyTo, 'type="email" maxlength="120" placeholder="ornek@damlakuzoptik.com"')) + '</div><div id="ns-error" class="error"></div><div class="savebar"><span>Canlıda mailler işletmenin kendi alan adından (SPF/DKIM tanımlı) sunucu üzerinden gönderilir.</span><button class="primary" type="submit">Kaydet</button></div>') + '</form>' : '') + '</div></div>';
+      (admin ? '<form data-form="notify-settings">' + card('Gönderen bilgisi', '<div class="pad form">' + field('Gönderen adı', input('senderName', n.settings.senderName, 'maxlength="60"')) + field('Yanıt adresi (reply-to)', input('replyTo', n.settings.replyTo, 'type="email" maxlength="120" placeholder="info@isletmeniz.com"')) + '</div><div id="ns-error" class="error"></div><div class="savebar"><span>Canlıda mailler işletmenin kendi alan adından (SPF/DKIM tanımlı) sunucu üzerinden gönderilir.</span><button class="primary" type="submit">Kaydet</button></div>') + '</form>' : '') + '</div></div>';
   }
   function staffKasa() {
     const b = S.books;
     const br = b.branches.find((x) => x.id === F.defaultBranch(b));
-    const cashId = br?.cashAccount || 'cash-store';
+    const cashId = branchCash(br);
     const bal = F.balance(b, cashId);
     const recent = b.documents.filter((d) => d.enteredBy && d.partyId === 'perakende').slice(-10).reverse();
     const counts = b.cashCounts.filter((x) => x.accountId === cashId).slice(-5).reverse();
@@ -1153,8 +1228,8 @@
     const pd = S.petty;
     const cats = F.STAFF_EXPENSE_CATEGORIES.map((id) => [id, catLabel(id)]);
     return '<div class="kpis">' + kpi('Kasada olması gereken', tl(bal), esc(accLabel(cashId)), 'hl') + kpi('Bugünkü masraflar', tl(recent.filter((d) => d.date === today()).reduce((s, d) => s + d.total, 0)), recent.filter((d) => d.date === today()).length + ' fiş') + kpi('Son sayım', counts[0] ? tl(counts[0].counted) : '—', counts[0] ? dateTR(counts[0].date) + (counts[0].diff ? ' · fark ' + tl(counts[0].diff) : ' · fark yok') : 'Sayım yok') + kpi('Bugünkü tahsilat (nakit)', tl(b.collections.filter((c) => c.accountId === cashId && c.date === today()).reduce((s, c) => s + c.gross, 0)), 'Föyden gelen') + '</div>' +
-      '<div class="grid2e"><form data-form="petty">' + card('Kasadan masraf', '<div class="pad form">' + field('Tutar (KDV dahil) *', money('amount', pd.amount || '')) + field('Ne için? *', select('categoryId', [['', 'Seçiniz…'], ...cats], pd.categoryId || '')) + field('Açıklama *', input('note', pd.note || '', 'maxlength="120" placeholder="Örn. temizlik malzemesi, kurye, çay-şeker"'), { wide: true }) + field('Kim girdi?', select('by', ['Sema', 'Erdoğan', 'Şuayip', 'Nursu', 'Fahri Can'].map((x) => [x, x]), pd.by || 'Sema')) + '<label class="f" style="flex-direction:row;align-items:center;gap:8px;color:var(--text)"><input type="checkbox" name="hasReceipt" value="1" style="width:auto"' + (pd.hasReceipt ? ' checked' : '') + '> Fiş / fatura var</label><div class="wide">' + attachList('petty', pd.attachments) + '</div></div><div id="petty-error" class="error"></div><div class="savebar"><span>Para kasadan şimdi çıkar. Muhasebe kategoriyi kontrol edip onaylar.</span><button class="primary" type="submit">Masrafı kaydet</button></div>', { sub: 'Yalnızca mağaza içi küçük masraflar. Tedarikçi / fatura ödemeleri muhasebeden yapılır.' }) + '</form>' +
-      '<form data-form="cashcount">' + card('Gün sonu kasa sayımı', '<div class="pad form">' + field('Bankaya yatırılan', money('deposit', '')) + field('Yatırılan banka', select('bankId', activeAccounts(['bank']).map((a) => [a.id, a.label]), 'bank-is')) + field('Sayılan nakit (yatırdıktan sonra) *', money('counted', '')) + field('Sayan', select('by', ['Sema', 'Erdoğan', 'Şuayip', 'Nursu', 'Fahri Can'].map((x) => [x, x]), 'Sema')) + field('Not', input('note', '', 'maxlength="80"'), { wide: true }) + '</div><div id="count-error" class="error"></div><div class="savebar"><span>' + (todayCount ? 'Bugün sayım yapıldı (' + tl(todayCount.counted) + ').' : 'Sistem kasası, yatırılan tutar düşülerek karşılaştırılır. Açık incelemeye, fazla “kasa fazlası”na yazılır.') + '</span><button class="primary" type="submit"' + (todayCount ? ' disabled' : '') + '>Sayımı kaydet</button></div>') + '</form></div>' +
+      '<div class="grid2e"><form data-form="petty">' + card('Kasadan masraf', '<div class="pad form">' + field('Tutar (KDV dahil) *', money('amount', pd.amount || '')) + field('Ne için? *', select('categoryId', [['', 'Seçiniz…'], ...cats], pd.categoryId || '')) + field('Açıklama *', input('note', pd.note || '', 'maxlength="120" placeholder="Örn. temizlik malzemesi, kurye, çay-şeker"'), { wide: true }) + field('Kim girdi?', select('by', (sellerNames().length ? sellerNames() : ['—']).map((x) => [x, x]), pd.by || BOOT.userName || sellerNames()[0] || '')) + '<label class="f" style="flex-direction:row;align-items:center;gap:8px;color:var(--text)"><input type="checkbox" name="hasReceipt" value="1" style="width:auto"' + (pd.hasReceipt ? ' checked' : '') + '> Fiş / fatura var</label><div class="wide">' + attachList('petty', pd.attachments) + '</div></div><div id="petty-error" class="error"></div><div class="savebar"><span>Para kasadan şimdi çıkar. Muhasebe kategoriyi kontrol edip onaylar.</span><button class="primary" type="submit">Masrafı kaydet</button></div>', { sub: 'Yalnızca mağaza içi küçük masraflar. Tedarikçi / fatura ödemeleri muhasebeden yapılır.' }) + '</form>' +
+      '<form data-form="cashcount">' + card('Gün sonu kasa sayımı', '<div class="pad form">' + field('Bankaya yatırılan', money('deposit', '')) + field('Yatırılan banka', select('bankId', [['', 'Seçiniz…'], ...activeAccounts(['bank']).map((a) => [a.id, a.label])], '')) + field('Sayılan nakit (yatırdıktan sonra) *', money('counted', '')) + field('Sayan', select('by', sellerNames().map((x) => [x, x]), BOOT.userName || sellerNames()[0] || '')) + field('Not', input('note', '', 'maxlength="80"'), { wide: true }) + '</div><div id="count-error" class="error"></div><div class="savebar"><span>' + (todayCount ? 'Bugün sayım yapıldı (' + tl(todayCount.counted) + ').' : 'Sistem kasası, yatırılan tutar düşülerek karşılaştırılır. Açık incelemeye, fazla “kasa fazlası”na yazılır.') + '</span><button class="primary" type="submit"' + (todayCount ? ' disabled' : '') + '>Sayımı kaydet</button></div>') + '</form></div>' +
       '<div class="grid2e">' + card('Son masraflar', table(['Tarih', 'Giren', 'Açıklama', '#Tutar', 'Durum'], recent.map((d) => '<tr>' + td(dateTR(d.date)) + td(esc(d.enteredBy)) + td(esc(d.note), attachLinks(d.attachments)) + tdn(tl(d.total)) + td(d.pending ? tag('Onay bekliyor', 'warn') : tag('Onaylandı', 'ok')) + '</tr>'), { empty: 'Masraf yok.' })) +
       card('Son sayımlar', table(['Tarih', 'Sayan', '#Sayılan', '#Sistem', '#Fark', '#Bankaya'], counts.map((x) => '<tr>' + td(dateTR(x.date)) + td(esc(x.by)) + tdn(tl(x.counted)) + tdn(tl(x.system)) + tdn(x.diff ? tl(x.diff) : '✓', x.diff < 0 ? 'neg' : x.diff > 0 ? 'pos' : '') + tdn(x.deposit ? tl(x.deposit) : '—') + '</tr>'), { empty: 'Sayım yok.' })) + '</div>';
   }
@@ -1180,7 +1255,7 @@
     S.staff.frame = f;
     S.staff.ready = false;
     S.staff.nonce = 'kz-' + Math.random().toString(36).slice(2);
-    f.srcdoc = ORIGINAL_FORM.replace('</body>', bridgeScript(S.staff.nonce) + '</body>');
+    f.srcdoc = FA.adaptForm(ORIGINAL_FORM, { ...formConfig(), nonce: S.staff.nonce }).replace('</body>', bridgeScript(S.staff.nonce) + '</body>');
   }
   function sendStaffProduct() {
     const s = S.staff;
@@ -1189,19 +1264,63 @@
       s.pending = null;
     }
   }
+  /** Föyün işletme ayarları: mağaza bilgisi, satış temsilcileri, prim muafiyeti, sipariş no ön eki. */
+  function formConfig() {
+    if (!CLOUD) return { ad: 'Damla Kuz Optik', alt: 'FAHRİ KUZ MARKASIDIR', adres: 'Ataköy 7-8-9-10. Kısım, Atrium AVM, Bakırköy / İstanbul', adresKisa: 'Ataköy 7-8-9-10. Kısım, Atrium AVM, Bakırköy', tel: '0 (212) 529 33 33', web: 'https://damlakuzoptik.com', sellers: ['Erdoğan', 'Sema', 'Şuayip', 'Nursu', 'Fahri Can'], primMuaf: ['Fahri Can'], prefix: 'DK', story: true };
+    const f = BOOT.form || {};
+    return { ...f, ...S.formCfg, ad: COMPANY, sellers: sellerNames(), notifyStart: S.notify.settings.startDate };
+  }
+  /** Föyün sunucu çağrıları: bulutta Supabase, örnek ortamda bellek. */
+  const demoOrders = [];
+  const lastFinance = {};
+  async function formRpc(method, args) {
+    const api = BOOT.orders;
+    if (method === 'getOrdersData') return api ? api.list() : demoOrders;
+    if (method === 'saveOrderData') {
+      const rec = args[0];
+      if (!rec || !rec.id) throw Error('Sipariş kimliği eksik.');
+      const fin = lastFinance[rec.id] || null;
+      delete lastFinance[rec.id];
+      if (api) return api.save(rec, fin);
+      const i = demoOrders.findIndex((x) => x.id === rec.id);
+      if (i >= 0) demoOrders[i] = rec;
+      else demoOrders.push(rec);
+      return true;
+    }
+    if (method === 'deleteOrderData') {
+      if (api) return api.remove(args[0]);
+      const i = demoOrders.findIndex((x) => x.id === args[0]);
+      if (i >= 0) demoOrders.splice(i, 1);
+      return true;
+    }
+    if (method === 'musteriyeMailGonder') throw Error('E-posta gönderim servisi henüz bağlı değil.');
+    throw Error('Bilinmeyen işlem.');
+  }
   window.addEventListener('message', (e) => {
     const s = S.staff;
     if (!s.frame || e.source !== s.frame.contentWindow || e.data?.nonce !== s.nonce) return;
+    if (e.data.type === 'kuzmos-rpc') {
+      const { id, method, args } = e.data;
+      const reply = (ok, result, error) => s.frame?.contentWindow?.postMessage({ type: 'kuzmos-rpc-result', nonce: s.nonce, id, ok, result, error }, '*');
+      Promise.resolve()
+        .then(() => formRpc(method, Array.isArray(args) ? args : []))
+        .then((r) => reply(true, r), (err) => reply(false, null, String(err?.message || err)));
+      return;
+    }
     if (e.data.type === 'kuzmos-staff-ready') {
       s.ready = true;
       sendStaffProduct();
     }
-    if (e.data.type === 'kuzmos-order-saved') receiveOrder(e.data.order, e.data.mails || {});
+    if (e.data.type === 'kuzmos-order-saved') {
+      if (e.data.order?.id) lastFinance[e.data.order.id] = { order: e.data.order, mails: e.data.mails || {} };
+      if (LIMITED) return staffNotice('ok', (e.data.order?.no || 'Sipariş') + ' kaydedildi. Ödeme ve teslim bilgisi muhasebe ekranında finansa işlenir.');
+      receiveOrder(e.data.order, e.data.mails || {});
+    }
     if (e.data.type === 'kuzmos-mail-manual') {
       try {
         N.queueManual(S.notify, e.data.mail);
-        N.deliver(S.notify, demoSender);
-        staffNotice('ok', '“' + N.MAIL_TYPES[e.data.mail.type].title + '” maili ' + e.data.mail.to + ' adresine tekrar gönderildi (önizleme: gerçek gönderim yok).');
+        deliverMail();
+        staffNotice('ok', CLOUD ? '“' + N.MAIL_TYPES[e.data.mail.type].title + '” maili gönderim kutusuna alındı (' + e.data.mail.to + ').' : '“' + N.MAIL_TYPES[e.data.mail.type].title + '” maili ' + e.data.mail.to + ' adresine tekrar gönderildi (örnek: gerçek gönderim yok).');
       } catch (err) {
         staffNotice('err', 'Mail gönderilemedi: ' + err.message);
       }
@@ -1210,13 +1329,11 @@
   });
   /** Föyden gelen siparişi finansa işler. Föyün kendi durumunu bozmamak için sayfa yeniden çizilmez. */
   const skuMemory = {};
-  /** Önizleme göndericisi: gerçek e-posta göndermez, yalnızca gönderildi olarak işaretler. */
-  const demoSender = () => ({ ok: true, demo: true });
   function notifyOrder(o, mails) {
     try {
       const items = N.onOrderSaved(S.notify, { id: o.id, no: o.no, customer: o.customer, email: o.email, status: o.status, date: o.date }, mails);
-      N.deliver(S.notify, demoSender);
-      return items.map((it) => (it.status === 'sent' ? '✉ “' + N.MAIL_TYPES[it.type].title + '” maili ' + it.to + ' adresine gönderildi' : '⚠ “' + N.MAIL_TYPES[it.type].title + '” maili gönderilmedi: ' + N.ITEM_STATUS[it.status].toLowerCase() + (it.status === 'no-email' ? ' (föyde e-postayı ekleyip kaydedin)' : ''))).join(' · ');
+      deliverMail();
+      return items.map((it) => (it.status === 'queued' && CLOUD ? '✉ “' + N.MAIL_TYPES[it.type].title + '” maili gönderim kutusuna alındı' : it.status === 'sent' ? '✉ “' + N.MAIL_TYPES[it.type].title + '” maili ' + it.to + ' adresine gönderildi' : '⚠ “' + N.MAIL_TYPES[it.type].title + '” maili gönderilmedi: ' + N.ITEM_STATUS[it.status].toLowerCase() + (it.status === 'no-email' ? ' (föyde e-postayı ekleyip kaydedin)' : ''))).join(' · ');
     } catch (err) {
       return '⚠ Bildirim: ' + err.message;
     }
@@ -1249,6 +1366,7 @@
         S.staff.notice = { kind: 'ok', text: o.no + ' kaydedildi.' + (mailNote ? '\n' + mailNote : '') };
         return openAwaitCard(fresh[0].id);
       }
+      BOOT.onChange?.();
       staffNotice('ok', o.no + ' finansa işlendi: ' + (r.payments ? r.payments + ' yeni tahsilat' : 'yeni tahsilat yok') + (r.delivered ? ' · teslim edildi: hasılat, KDV ve satılan malın maliyeti kaydedildi' : '') + '.' + (mailNote ? '\n' + mailNote : ''));
     } catch (err) {
       staffNotice('err', o.no + ' finansa işlenemedi: ' + friendly(err.message) + (mailNote ? '\n' + mailNote : ''));
@@ -1271,7 +1389,7 @@
     if (box) box.innerHTML = '<div class="callout ' + (kind === 'err' ? 'bad' : '') + '" style="white-space:pre-line">' + esc(text) + '</div>';
   }
   function scanIntoStaff(barcode) {
-    const product = I.orderProductFromBarcode(S.stock, barcode, 'Atrium');
+    const product = I.orderProductFromBarcode(S.stock, barcode, storeLabel());
     if (product.available <= 0) throw Error('Ürünün satılabilir stoğu yok.');
     S.staff.barcode = barcode;
     S.staff.product = product;
@@ -1296,7 +1414,7 @@
     if (!admin && ['import', 'manual'].includes(v)) S.inv.view = 'eyewear';
     const rows = S.stock.items.filter((x) => x.kind === S.inv.view);
     const fields = { eyewear: [['brand', 'Marka'], ['model', 'Model'], ['color', 'Renk'], ['colorCode', 'Renk kodu'], ['eyeSize', 'Ekartman'], ['bridge', 'Burun'], ['temple', 'Kol']], opticalLens: [['brand', 'Marka'], ['model', 'Model'], ['power', 'Numara']], contactLens: [['brand', 'Marka'], ['model', 'Model'], ['power', 'Numara'], ['color', 'Renk']] }[S.inv.view];
-    return head('Envanter & barkod', 'Barkodla ürünü bulun, siparişe aktarın veya Excel şablonuyla toplu stok girin.', tag('Atrium')) +
+    return head('Envanter & barkod', 'Barkodla ürünü bulun, siparişe aktarın veya Excel şablonuyla toplu stok girin.', tag(storeLabel())) +
       chips('inv-view', [['eyewear', 'Gözlük'], ['opticalLens', 'Cam'], ['contactLens', 'Lens'], ...(admin ? [['import', 'Excel aktarımı'], ['manual', 'Manuel giriş']] : [])], S.inv.view) +
       (S.inv.view === 'manual' ? manualInventory() : S.inv.view === 'import' ? importScreen() :
         '<form class="scan" data-form="inv-scan"><input name="barcode" aria-label="Barkod" placeholder="Barkod okutun / yazın" value="' + esc(rows[0]?.barcode || '') + '"><button type="submit" class="primary">Siparişe aktar</button></form>' +
@@ -1444,7 +1562,7 @@
           (p.status === 'open' ? '<span class="row" style="gap:6px">' + btn('med-deliver', 'Teslim edildi', { cls: 'small primary', data: { id: p.id }, disabled: !o?.delivered }) + btn('med-cancel', 'İptal', { cls: 'small ghost', data: { id: p.id } }) + (!o?.delivered ? '<small>Önce föyde “Teslim Edildi” yapın</small>' : '') + '</span>' : '') + '</div>';
       }).join('') + '</div>' : '<div class="empty">Henüz provizyon yok.</div>') +
       (canClose ? '<form data-form="med-invoice">' + card('Ay sonu SGK faturası · ' + monthTR(period), '<div class="pad"><p><b>' + batch.count + ' reçete · ' + tl(batch.total) + '</b>' + (batch.waiting ? ' <span class="muted">(' + batch.waiting + ' teslim bekliyor, faturaya girmez)</span>' : '') + '</p><div class="form" style="margin-top:10px">' + field('SGK fatura no *', input('invoiceNo', '', 'maxlength="30"')) + '</div></div><div id="minv-error" class="error"></div><div class="savebar"><span>Teslim edilen reçeteler tek faturada toplanır.</span><button class="primary" type="submit"' + (batch.count ? '' : ' disabled') + '>Faturalandı olarak işaretle</button></div>') + '</form>' +
-        (invoices.length ? '<form data-form="med-paid">' + card('SGK ödemesi geldi', '<div class="pad form">' + field('Fatura', select('invoiceNo', invoices.map((x) => [x, x + ' · ' + tl(st.provisions.filter((p) => p.invoice === x).reduce((s, p) => s + p.sgk, 0))]), invoices[0])) + field('Yatan banka', select('bankId', activeAccounts(['bank']).map((a) => [a.id, a.label]), 'bank-garanti')) + '</div><div id="mpaid-error" class="error"></div><div class="savebar"><span>SGK alacağı kapanır, banka bakiyesi artar.</span><button class="primary" type="submit">Kaydet</button></div>') + '</form>' : '') : '') +
+        (invoices.length ? '<form data-form="med-paid">' + card('SGK ödemesi geldi', '<div class="pad form">' + field('Fatura', select('invoiceNo', invoices.map((x) => [x, x + ' · ' + tl(st.provisions.filter((p) => p.invoice === x).reduce((s, p) => s + p.sgk, 0))]), invoices[0])) + field('Yatan banka', select('bankId', activeAccounts(['bank']).map((a) => [a.id, a.label]), firstAccount('bank'))) + '</div><div id="mpaid-error" class="error"></div><div class="savebar"><span>SGK alacağı kapanır, banka bakiyesi artar.</span><button class="primary" type="submit">Kaydet</button></div>') + '</form>' : '') : '') +
       '</div></div>';
   }
   function medulaSettings() {
@@ -1463,7 +1581,7 @@
     fin: (el) => { S.pay = null; S.plan = null; go('finance', el.dataset.v); },
     'go-fin': (el) => go('finance', el.dataset.v),
     dismiss: () => { S.flash = null; render(); },
-    'reset-demo': () => { if (confirm('Demo verisi başlangıç haline dönsün mü?')) { resetStaffFrame(); S.awaitCard = []; S.books = F.demoBooks(); S.stock = I.inventorySeed(); S.notify = N.createNotifier({ startDate: '2026-10-31' }); syncStock(); S.pay = S.plan = S.ret = null; S.doc = newDocDraft('expense'); S.term = { orderId: '', amount: '', installments: '1', customer: '', state: '', intent: null, result: null }; S.termLog = P.createTerminalLog(); S.medula = M.createMedulaState({ tariff: { 'uzak-cam': 15000, 'yakin-cam': 15000, cerceve: 10000 } }); S.med = { tc: '', receteNo: '', q: null, orderId: '', busy: false, err: '' }; flash('Demo verisi sıfırlandı.'); render(); } },
+    'reset-demo': () => { if (!CLOUD && confirm('Demo verisi başlangıç haline dönsün mü?')) { resetStaffFrame(); S.awaitCard = []; S.books = F.demoBooks(); S.stock = I.inventorySeed(); S.notify = N.createNotifier({ startDate: '2026-10-31' }); syncStock(); S.pay = S.plan = S.ret = null; S.doc = newDocDraft('expense'); S.term = { orderId: '', amount: '', installments: '1', customer: '', state: '', intent: null, result: null }; S.termLog = P.createTerminalLog(); S.medula = M.createMedulaState({ tariff: { 'uzak-cam': 15000, 'yakin-cam': 15000, cerceve: 10000 } }); S.med = { tc: '', receteNo: '', q: null, orderId: '', busy: false, err: '' }; flash('Demo verisi sıfırlandı.'); render(); } },
     'doc-type': (el) => { S.doc = newDocDraft(el.dataset.v); S.quickParty = false; render(); },
     'doc-new': (el) => { S.doc = newDocDraft(el.dataset.v, el.dataset.party ? { partyId: el.dataset.party } : {}); go('finance', 'new'); },
     'doc-clear': () => resetDoc(),
@@ -1624,14 +1742,14 @@
     'mail-preview': (el) => { S.mailPreview = el.dataset.id; render(); },
     'mail-resend': (el) => {
       const it = N.resend(S.notify, el.dataset.id);
-      N.deliver(S.notify, demoSender);
-      flash(it.status === 'sent' ? 'Mail tekrar gönderildi (önizleme).' : 'Mail gönderilmedi: ' + N.ITEM_STATUS[it.status].toLowerCase() + '.', it.status === 'sent' ? 'ok' : 'err');
+      deliverMail();
+      flash(it.status === 'queued' && CLOUD ? 'Mail gönderim kutusuna alındı.' : it.status === 'sent' ? 'Mail tekrar gönderildi (örnek).' : 'Mail gönderilmedi: ' + N.ITEM_STATUS[it.status].toLowerCase() + '.', it.status === 'sent' ? 'ok' : 'err');
       render();
     },
     'mail-optout': (el) => {
       const on = !S.notify.optOut.includes(el.dataset.to.toLocaleLowerCase('tr-TR'));
       N.setOptOut(S.notify, el.dataset.to, on);
-      if (!on) N.deliver(S.notify, demoSender);
+      if (!on) deliverMail();
       flash(on ? el.dataset.to + ' adresine bundan sonra otomatik mail gönderilmeyecek.' : el.dataset.to + ' için mail izni açıldı.');
       render();
     },
@@ -1670,7 +1788,7 @@
   });
   root.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.id === 'kz-role') {
+    if (t.id === 'kz-role' && !CLOUD) {
       S.role = H.ROLE_PANELS[t.value] ? t.value : 'staff';
       S.panel = H.ROLE_PANELS[S.role][0];
       flash('Görünüm: ' + H.ROLE_LABELS[S.role] + '. Bu seçim gerçek giriş güvenliği sağlamaz.');
@@ -1802,7 +1920,7 @@
       const v = S.petty;
       const b0 = S.books;
       const br = b0.branches.find((x) => x.id === F.defaultBranch(b0));
-      const ok = mutate((b) => F.pettyExpense(b, { key: 'ui-petty-' + uid(), date: today(), branchId: br.id, accountId: br.cashAccount || 'cash-store', amount: parseTL(v.amount), categoryId: v.categoryId, note: v.note, hasReceipt: v.hasReceipt === '1', attachments: v.attachments, by: v.by }), 'Masraf kaydedildi; kasadan düştü, muhasebe onayına gitti.', '#petty-error');
+      const ok = mutate((b) => F.pettyExpense(b, { key: 'ui-petty-' + uid(), date: today(), branchId: br.id, accountId: branchCash(br), amount: parseTL(v.amount), categoryId: v.categoryId, note: v.note, hasReceipt: v.hasReceipt === '1', attachments: v.attachments, by: v.by }), 'Masraf kaydedildi; kasadan düştü, muhasebe onayına gitti.', '#petty-error');
       if (ok) { S.petty = { attachments: [], by: v.by }; render(); }
     },
     cashcount: (f) => {
@@ -1810,7 +1928,7 @@
       const b0 = S.books;
       const br = b0.branches.find((x) => x.id === F.defaultBranch(b0));
       let r;
-      mutate((b) => (r = F.cashCount(b, { key: 'ui-cc-' + uid(), date: today(), accountId: br.cashAccount || 'cash-store', counted: parseTL(v.counted, { allowZero: true, field: 'Sayılan nakit' }), deposit: v.deposit ? { bankId: v.bankId, amount: parseTL(v.deposit) } : undefined, note: v.note, by: v.by })), () => (r.diff ? 'Kasa ' + (r.diff < 0 ? 'açığı ' : 'fazlası ') + tl(Math.abs(r.diff)) + ' (sistem ' + tl(r.system) + '). ' + (r.diff < 0 ? 'Muhasebe incelemesine düştü.' : 'Kasa fazlası olarak kaydedildi.') : 'Kasa tuttu: ' + tl(r.system) + '.'), '#count-error');
+      mutate((b) => (r = F.cashCount(b, { key: 'ui-cc-' + uid(), date: today(), accountId: branchCash(br), counted: parseTL(v.counted, { allowZero: true, field: 'Sayılan nakit' }), deposit: v.deposit ? { bankId: v.bankId, amount: parseTL(v.deposit) } : undefined, note: v.note, by: v.by })), () => (r.diff ? 'Kasa ' + (r.diff < 0 ? 'açığı ' : 'fazlası ') + tl(Math.abs(r.diff)) + ' (sistem ' + tl(r.system) + '). ' + (r.diff < 0 ? 'Muhasebe incelemesine düştü.' : 'Kasa fazlası olarak kaydedildi.') : 'Kasa tuttu: ' + tl(r.system) + '.'), '#count-error');
     },
     'report-range': (f) => { const v = readForm(f); if (v.from > v.to) return showError(Error('Başlangıç bitişten sonra olamaz.')); Object.assign(S.report, v); render(); },
     lock: (f) => {
@@ -1827,7 +1945,10 @@
         if (S.defs === 'accounts') {
           const cur = b.accounts.find((x) => x.id === id);
           const pos = cur?.kind === 'pos' ? { bankId: v.posBank, settleDays: Number(v.settleDays), auto: v.auto === '1', rates: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, parseRate(v['rate' + (i + 1)])]).filter(([, r]) => r !== undefined)) } : undefined;
-          return F.saveMoneyAccount(b, { id, label: v.label, kind: v.kind, iban: v.iban, limit: v.limit ? parseTL(v.limit, { allowZero: true }) : 0, pos });
+          const acc = F.saveMoneyAccount(b, { id, label: v.label, kind: v.kind, iban: v.iban, limit: v.limit ? parseTL(v.limit, { allowZero: true }) : 0, pos });
+          const opening = v.opening ? parseTL(v.opening, { field: 'Açılış bakiyesi' }) : 0;
+          if (opening && acc.kind !== 'pos') F.postOpening(b, { key: 'opening-' + acc.id, date: v.openingDate || today(), items: [{ account: acc.id, amount: opening }] });
+          return acc;
         }
         if (S.defs === 'branches') return F.saveBranch(b, { id, label: v.label, kind: v.kind, sellers: String(v.sellers || '').split(','), stockFrom: v.stockFrom, cashAccount: v.cashAccount });
         return F.saveTemplate(b, { id, label: v.label, partyId: v.partyId, categoryId: v.categoryId, day: v.day, amount: parseTL(v.amount) });
@@ -1846,7 +1967,7 @@
     'notify-settings': (f) => {
       const v = readForm(f);
       if (v.replyTo && !N.isEmail(v.replyTo)) return (main.querySelector('#ns-error').textContent = 'Yanıt adresi geçerli bir e-posta olmalı.');
-      Object.assign(S.notify.settings, { senderName: v.senderName.trim().slice(0, 60) || 'Damla Kuz Optik', replyTo: v.replyTo.trim() });
+      Object.assign(S.notify.settings, { senderName: v.senderName.trim().slice(0, 60) || COMPANY, replyTo: v.replyTo.trim() });
       flash('Gönderen bilgisi kaydedildi.');
       render();
     },
@@ -1981,7 +2102,44 @@
     FORMS[f.dataset.form]?.(f);
   });
 
+  /** Föy dışından (başka cihazdaki personel) gelen siparişi deftere işler. Föyün açık ekranını bozmaz. */
+  function applyRemoteOrder(payload) {
+    const raw = payload?.order;
+    if (!raw?.id || !Array.isArray(raw.lines) || !Array.isArray(raw.payments)) throw Error('Sipariş özeti eksik.');
+    const o = structuredClone(raw);
+    const clamp = (d) => (!d || d > today() ? today() : d);
+    o.date = clamp(o.date);
+    o.payments.forEach((p) => (p.date = clamp(p.date)));
+    o.deliveredOn = o.deliveredOn ? clamp(o.deliveredOn) : '';
+    const bad = o.lines.find((l) => l.vatRate < 0);
+    if (bad) throw Error('“' + bad.label + '” için kategori seçilmemiş; KDV oranı bilinmiyor.');
+    const next = structuredClone(S.books);
+    F.syncOrder(next, o);
+    S.books = next;
+    try { N.onOrderSaved(S.notify, { id: o.id, no: o.no, customer: o.customer, email: o.email, status: o.status, date: o.date }, payload.mails || {}); deliverMail(); } catch { /* mail bildirimi siparişi engellemez */ }
+    syncStock();
+  }
+
+  // Üst bar: işletme adı ve ortam bilgisi
+  const setHtml = (sel, html) => { const el = root.querySelector(sel); if (el) el.innerHTML = html; };
+  setHtml('#kz-company', '<strong>' + esc(COMPANY) + '</strong>' + esc(CLOUD ? (storeLabel() !== COMPANY ? storeLabel() : '') : 'Atrium · örnek işletme'));
+  if (CLOUD) {
+    root.querySelector('#kz-role-wrap')?.remove();
+    root.querySelector('#kz-reset')?.remove();
+    root.querySelector('#kz-note')?.remove();
+  } else setHtml('#kz-note', 'Örnek işletme · veriler gerçek değildir, kaydedilmez; sayfa yenilenince başa döner.');
+  setHtml('#kz-foot', CLOUD ? 'Banka, SoftPOS ve Medula bağlantıları deneme modundadır' : 'Örnek ortam · görünüm seçimi güvenlik değildir');
+
   S.doc = newDocDraft('expense');
   syncStock();
   render();
-})();
+  return {
+    state: persistable,
+    vitrin,
+    applyRemoteOrder,
+    formCfg: () => ({ ...S.formCfg }),
+    setFormCfg: (cfg) => { S.formCfg = { ...S.formCfg, ...cfg }; resetStaffFrame(); render(); },
+    rerender: () => { if (!(S.panel === 'staff' && S.staffView === 'form')) render(); },
+    flash: (text, kind) => { flash(text, kind); if (!(S.panel === 'staff' && S.staffView === 'form')) render(); },
+  };
+};

@@ -26,7 +26,14 @@ planlar · abonelik_hareketleri · platform_yoneticileri   (Kuzmos ekibi)
 | `migrations/0005_kullanicilar.sql` | Kullanıcı/şube yönetimi, plan limitleri, veri aktarımı |
 | `migrations/0006_onboarding.sql` | `isletme_olustur()` (kayıt), varsayılanlar, platform uçları |
 | `migrations/0007_logo.sql` | İşletme logosu (Storage kovası ve yetkileri) |
+| `migrations/0009_erp.sql` | ERP: işletme defteri, föy siparişleri, satış vitrini; rol ve sürüm kontrolü |
+| `migrations/0010_eski_katman_kaldir.sql` | Apps Script'ten kalan eski kasa/sipariş tablolarını kaldırır |
 | `seed.sql` | Yalnızca satış paketleri (`planlar`) |
+
+> 0001–0008 tarihsel sırayı korur; eski kasa/sipariş katmanı 0010 ile kaldırılmıştır.
+> Güncel veri modeli: `isletmeler`, `planlar`, `abonelik_hareketleri`, `profiller`,
+> `magazalar`, `platform_yoneticileri`, `log`, `erp_defter`, `erp_defter_gecmis`,
+> `erp_siparisler`, `erp_vitrin`.
 
 Hepsi `test/db/*.test.js` ile gerçek Postgres üzerinde test edilir
 (`npm run test:db` — 190 test). Test ortamı PGlite kullanır, Supabase'e
@@ -83,7 +90,8 @@ vardır.
    **Frankfurt (eu-central-1)**, veritabanı şifresini kaydet.
 2. **SQL Editor** → aşağıdaki dosyaların içeriğini **sırayla** yapıştır + Run:
    `0001_sema` → `0002_mantik` → `0003_guvenlik` → `0004_api` →
-   `0005_kullanicilar` → `0006_onboarding` → `0007_logo` → `0008_oranlar` → `seed.sql`
+   `0005_kullanicilar` → `0006_onboarding` → `0007_logo` → `0008_oranlar` → `0009_erp` → `0010_eski_katman_kaldir` → `seed.sql`
+   (veya CLI ile: `supabase db push --include-seed`)
 
 ### 2. Kayıt akışını aç
 **Authentication → Providers → Email**: "Enable email provider" açık olsun.
@@ -129,7 +137,6 @@ Supabase **Database → Extensions** → `pg_cron` aç, sonra:
 
 ```sql
 select cron.schedule('abonelik-denetim', '0 3 * * *', 'select abonelikleri_denetle()');
-select cron.schedule('cop-temizle', '30 3 * * *', 'select cop_temizle()');
 ```
 
 ### 6. Yedek

@@ -1,4 +1,4 @@
-name: Finance and inventory prototype
+name: Kuzmos web
 on:
   pull_request:
     paths:
@@ -8,11 +8,11 @@ on:
       - 'web/reference/**'
       - 'web/finance/**'
       - 'web/app/**'
-      - 'web/previews/**'
       - 'web/inventory/**'
       - 'web/tests/**'
       - 'web/templates/**'
-      - 'hostinger-preview/index.html'
+      - 'web/index.html'
+      - 'web/ornek/**'
       - '.github/workflows/finance-prototype.yml'
   push:
     branches: ['main']
@@ -23,11 +23,11 @@ on:
       - 'web/reference/**'
       - 'web/finance/**'
       - 'web/app/**'
-      - 'web/previews/**'
       - 'web/inventory/**'
       - 'web/tests/**'
       - 'web/templates/**'
-      - 'hostinger-preview/index.html'
+      - 'web/index.html'
+      - 'web/ornek/**'
 jobs:
   finance:
     runs-on: ubuntu-latest

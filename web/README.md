@@ -1,153 +1,67 @@
-# Kuzmos · Web arayüzü
+# Kuzmos · Web uygulaması
 
-Optik işletmelerine aylık abonelikle satılan uygulamanın arayüzü. Statik
-dosyalar: sunucu kodu yok, tarayıcı doğrudan Postgres'e RPC çağırır, yetkiyi
-ve işletme yalıtımını RLS tutar.
+Optik işletmeleri için satış föyü, stok ve finans (çift taraflı defter) uygulaması.
+Statik dosyalardan oluşur; veri ve yetki Supabase'dedir (`supabase/migrations/0009_erp.sql`).
 
-**Tek kurulum, çok abone.** Aynı adrese kaydolan her optik işletmesi kendi
-yalıtılmış verisiyle çalışır; ayrı kurulum/deploy gerekmez.
+| Adres | Ne |
+|---|---|
+| `/` (`index.html`) | Ürün: giriş, kayıt (14 gün deneme), işletmenin kendi verisi |
+| `/ornek/` | Örnek işletme: kayıt gerektirmez, hiçbir şey kaydedilmez |
+| `/platform/` | Kuzmos ekibi: abonelikler ve kullanım sayıları (iş verisi görünmez) |
 
-## Demo (sunucusuz önizleme)
+## Nasıl çalışır
 
-```bash
-node tools/demo-olustur.js        # kuzmos-demo.html üretir
-```
+- **Hesaplama tarayıcıda, saklama sunucuda.** Finans motoru (`finance/engine.mjs`), stok ve
+  föy mantığı test edilmiş modüllerdir. İşletmenin defteri tek bir belge olarak
+  `erp_defter` tablosunda tutulur; her değişiklik birkaç saniye içinde kaydedilir
+  (üst barda "Kaydedildi" göstergesi). Aynı anda iki cihaz kaydederse ikincisi
+  reddedilir ve güncel veriyi yüklemesi istenir (veri ezilmez). Son 60 kopya
+  kurtarma için `erp_defter_gecmis`'te saklanır.
+- **Roller sunucuda uygulanır.**
 
-Gerçek arayüz + örnek veri, tek dosyada. Alt bandındaki rol değiştirici ile
-Yönetici / Finans / Mağaza Müdürü / Personel görünümleri, palet değiştirici ile
-de marka renkleri karşılaştırılır. Yazma işlemleri bellekte kalır, sayfa
-yenilenince başa döner.
+  | | Satış personeli / mağaza müdürü | Muhasebe | Yönetici |
+  |---|---|---|---|
+  | Sipariş föyü, satılabilir stok | ✅ | — | ✅ |
+  | Finans (defter, banka, maliyet, raporlar) | ❌ hiç indirilmez | ✅ | ✅ |
+  | Kullanıcılar, işletme bilgileri | ❌ | ❌ | ✅ |
+
+  Personelin kaydettiği sipariş `erp_siparisler`'e gider; muhasebe/yönetici oturumu
+  açıkken (45 sn'de bir) finansa işlenir. Aynı sipariş iki kez gelse de bir kez işlenir.
+- **Föy korunur.** `reference/sales/Index.html` değiştirilmez; `app/form-adapter.mjs`
+  açılışta işletmenin adını, adresini, satış temsilcilerini, prim muafiyetini ve sipariş
+  no ön ekini yerleştirir, Apps Script çağrılarını Supabase'e yönlendirir.
+- **Abonelik.** Deneme/abonelik bitince veri salt okunur olur; görüntüleme ve KVKK
+  veri aktarımı (`isletme_verisi_aktar`) açık kalır.
+
+## Dosyalar
 
 | Dosya | Ne |
 |---|---|
-| `index.html` | Tüm ekranlar ve modallar (tek sayfa) |
-| `app.css` | Renk sistemi (token), tasarım + A4 yazdırma stilleri |
-| `js/config.js` | Supabase URL + anon anahtar (**doldurulacak**) |
-| `js/api.js` | Veri katmanı: `gcall(...)` → Supabase RPC |
-| `js/core.js` | Durum, giriş, navigasyon, KDV/komisyon/prim hesapları |
-| `js/siparis.js` | Sipariş formu, kayıtlar, müşteriler, pipeline, yazdırma |
-| `js/panel.js` | Mağaza paneli, masraf, hedef, ayarlar |
-| `js/kasa.js` | Kasa özeti, rapor, hareketler, planlanan, banka, yıllık |
+| `app/app.js` | Arayüz (Yönetim, Finans, Satış, Stok ekranları) |
+| `app/cloud.js`, `app/cloud.css` | Giriş/kayıt, Supabase yükleme-kaydetme, kullanıcı yönetimi |
+| `app/form-adapter.mjs` | Föyü işletmeye uyarlayan, test edilen modül |
+| `app/shell.html` | Uygulama kabuğu ve stiller |
+| `app/build.mjs` | `index.html` ve `ornek/index.html`'i üretir |
+| `finance/`, `inventory/`, `payments/`, `medula/`, `notify/` | İş mantığı modülleri |
+| `js/config.js` | Supabase adresi ve yayınlanabilir anahtar (gizli değil; koruma RLS'tedir) |
 
-Ekran kodları Apps Script sürümüyle neredeyse aynıdır: sunucu çağrısı köprüsü
-(`gcall`) aynı imzayı koruduğu için ekranlar değişmeden taşındı.
-
-## Renk sistemi / marka kimliği
-
-Hiçbir bileşen doğrudan renk kullanmaz; hepsi `app.css` başındaki anlamsal
-token'lardan gelir. Paleti değiştirmek = tek bir blokta değer düzenlemek.
-
-| Token ailesi | Nerede |
-|---|---|
-| `--vurgu`, `--vurgu-koyu`, `--vurgu-ust` | **Marka rengi — yalnızca iki yerde:** logodaki ikinci hece ve birincil eylem düğmesi (`+ Yeni`, `Kaydet`, `Giriş yap`). Hatırlanma için; gezinme için değil |
-| `--secim`, `--secim-koyu`, `--secim-silik`, `--secim-metin`, `--secim-ust`, `--secim-rgb` | Etkileşim rengi: aktif sekme, seçili çip, odak halkası, ilerleme çubuğu, durum izleyici, grafik. Minimal paletlerde nötr mürekkep |
-| `--zemin`, `--yuzey`, `--yuzey-2`, `--cizgi`, `--metin*` | Yüzeyler ve tipografi |
-| `--ust-*`, `--baslik-*` | Üst bar ve kart başlıkları |
-| `--basarili`, `--tehlike`, `--uyari`, `--bilgi` (+ `-silik` / `-cizgi`) | Durum renkleri — paletten bağımsız |
-| `--koyu-zemin`, `--koyu-metin`, `--koyu-vurgu` | Giriş ekranı, gün sonu kasa kutusu, onay animasyonu |
-
-Hazır paletler (`:root[data-tema="..."]`). Hepsinin ortak zemini aynı nötr
-grafit yüzeydir; palet yalnızca vurgu rengini değiştirir.
-
-| Tema | Vurgu | Karakter |
-|---|---|---|
-| *(öntanımlı)* **Lens** | `#6B2BE8` | Grafit arayüz; mor yalnızca logoda ve birincil düğmede. Durum renklerinin (yeşil/kırmızı/amber) hiçbiriyle karışmaz |
-| `grafit` | `#1C1C1F` | Marka rengi de nötr: tamamen tek renk |
-| `kasa` | `#0A7546` | Zümrüt; marka rengi etkileşimde de kullanılır |
-| `mevcut` | `#F5C800` | Eski siyah + sarı görünüm (geri dönüş için) |
-
-Paleti değiştirmek: `document.documentElement.setAttribute('data-tema','berrak')`.
-Öntanımlıya dönmek için özniteliği kaldırmak yeterli. Grafik renkleri de
-`tokenRenk()` ile aynı token'lardan okunur, ayrıca elden geçirmek gerekmez.
-
-## Abone akışı
-
-1. **Kayıt** (`viewKayit`) — işletme adı, ad soyad, e-posta, şifre.
-   `auth.signUp` + `isletme_olustur()`: işletme, ilk şube, sahip profili ve
-   o işletmeye ait varsayılan listeler (kategori, marka, kasa ağacı, ayarlar)
-   tek adımda kurulur, 14 günlük deneme başlar.
-2. **Kullanım** — sahip Ayarlar'dan kullanıcı ve şube ekler (plan
-   limitlerine kadar), satış personelini tanımlar; mağaza hesabı tabletten
-   sipariş girer.
-3. **Abonelik bandı** — ekranın altında deneme süresi ve kalan gün görünür.
-   Süre dolunca uygulama **salt okunur** olur: veri durur, yeni kayıt
-   girilemez, "Tüm verimi indir" çalışmaya devam eder.
-
-## Roller
-
-| | personel | magaza_muduru | finans | yonetici |
-|---|---|---|---|---|
-| Sipariş, tahsilat, müşteri, masraf | ✅ | ✅ | ✅ | ✅ |
-| Gün/ay kasa özeti, panel, hedef görünümü | ❌ | ✅ | ✅ | ✅ |
-| Kasa hareketleri, rapor, cari, banka, yıllık | ❌ | ❌ | ✅ | ✅ |
-| Kullanıcı, şube, işletme bilgisi, logo, abonelik | ❌ | ❌ | ❌ | ✅ |
-
-Şube rolleri (`personel`, `magaza_muduru`) yalnızca kendi şubesini görür.
-Ortak tablet `personel` hesabıyla açılır; işlemi yapan satış personeli her
-kayıtta listeden seçilir (listede yoksa adı yazılır, listeye eklenir).
-
-Hiçbir işletme adı, personel adı veya mesaj şablonu koda gömülü değildir;
-hepsi işletme ayarıdır (Ayarlar → İşletme / Logo / Müşteri mesajı ve ERP).
-Sipariş numarası ürün biçimindedir (KUZ-10-26-0001); sipariş formunda
-işletmeyi yüklediği logo temsil eder.
-
-## 1. Bağlantı bilgilerini yaz
-
-`js/config.js` içindeki iki değeri Supabase **Project Settings → API**
-ekranından doldur:
-
-```js
-window.KUZMOS_CONFIG = {
-  SUPABASE_URL: 'https://xxxxxxxx.supabase.co',
-  SUPABASE_ANON_KEY: 'eyJhbGciOi...'
-};
-```
-
-Bu ikisi gizli değildir, tarayıcıya gömülmek üzere tasarlanmıştır; veriyi
-koruyan şey RLS'tir. **`service_role` anahtarı buraya yazılmaz.**
-
-## 2. Yayına alma (Cloudflare Pages — ücretsiz)
-
-1. [dash.cloudflare.com](https://dash.cloudflare.com) → **Workers & Pages** →
-   **Create** → **Pages** → **Connect to Git**.
-2. Bu depoyu seç.
-3. Ayarlar:
-   - **Framework preset**: None
-   - **Build command**: (boş bırak)
-   - **Build output directory**: `web`
-4. **Save and Deploy**. Birkaç saniyede `https://<ad>.pages.dev` adresi hazır.
-5. Kendi alan adın için: **Custom domains** → `kasa.damlakuzoptik.com`.
-
-Her `git push` sonrası otomatik yayınlanır. Vercel veya Netlify de aynı
-şekilde çalışır (output dizini `web`).
-
-### Tablet için
-Adresi Chrome'da aç → **Ana ekrana ekle**. Tam ekran açılır, oturum
-tarayıcıda saklanır; her gün yeniden giriş gerekmez.
-
-## 3. Yerel deneme
+## Geliştirme
 
 ```bash
-cd web && python3 -m http.server 8080
+node web/app/build.mjs           # sayfaları üret (index.html, ornek/index.html elle düzenlenmez)
+node --test web/tests/*.test.mjs  # arayüz + motor testleri (jsdom'da tüm ekranlar dolaşılır)
+npm run test:db                   # veritabanı testleri (PGlite, gerçek Postgres)
 ```
 
-`http://localhost:8080` — `config.js` dolu olmalı. Supabase'de
-**Authentication → URL Configuration → Site URL / Redirect URLs** listesine
-yerel adresi eklemen gerekebilir (şifre sıfırlama bağlantısı için).
+## Yayına alma
 
-## Çevrimdışı davranış
+`web/` klasörünün içeriği (`index.html` en üstte) herhangi bir statik barındırmaya
+yüklenir. Hostinger: PHP/HTML sitesi → dosyaları `public_html`'e açın. Supabase'de
+**Authentication → URL Configuration → Site URL** yayın adresi olmalıdır.
 
-Sunucuya ulaşılamazsa sipariş ve kasa kayıtları `localStorage` kuyruğuna
-alınır, üstte "senkron bekleyen kayıt" bandı görünür; bağlantı gelince
-kuyruk gönderilir. Kuyruktaki kayıt gönderilene kadar veritabanında
-**yoktur** — kasa bu yüzden kuyruk boşken sayılmalıdır.
+## Henüz bağlı olmayanlar
 
-## ERP önizlemesi ve Kuzmos platform paneli
-
-- `/previews/` barkod, stok, gelişmiş finans, ödeme ve Medula örneklerini
-  açar. Örnek işlemler tarayıcı belleğindedir. Canlı mağaza kayıtları bu
-  ekrana gönderilmez. Önizleme dosyalarını `node web/app/build.mjs` üretir.
-- `/platform/` Kuzmos ekibinin abonelikleri yönettiği ekrandır. Var olan
-  Supabase projesini ve uygulamanın bağlantı ayarlarını kullanır. İlk
-  platform kullanıcısını [veri katmanı rehberi](../supabase/README.md#3-kendini-platform-yöneticisi-yap)
-  üzerinden yetkilendirin. İşletme yöneticisi rolü bu panele erişim vermez.
+- **E-posta gönderimi:** müşteri mailleri gönderim kutusunda bekler (SMTP/Resend bağlanacak).
+- **Tablet kartla ödeme (SoftPOS) ve SGK Medula:** deneme modunda çalışır, gerçek bağlantı yok.
+- **Satış personeli tabletten kartla tahsilat / kasa masrafı:** şimdilik yönetici veya muhasebe
+  hesabıyla yapılır (personel hesabı defteri almadığı için).

@@ -2,18 +2,19 @@
   "name": "kuzmos-kasa",
   "version": "1.0.0",
   "private": true,
-  "description": "Kuzmos · Kasa & Nakit Akış Modülü — Google Apps Script backend + frontend",
+  "description": "Kuzmos — optik işletmeleri için satış föyü, stok ve finans (Supabase + statik web)",
   "scripts": {
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
-    "lint": "eslint src test web/js tools",
-    "format": "prettier --write \"src/**/*.js\" \"test/**/*.js\" \"web/js/api.js\" \"web/js/config.js\" \"tools/*.js\"",
+    "lint": "eslint src test web/js web/app/cloud.js",
+    "format": "prettier --write \"src/**/*.js\" \"test/**/*.js\" \"web/js/config.js\"",
     "clasp:login": "clasp login",
     "clasp:push": "clasp push",
     "clasp:open": "clasp open-webapp",
     "clasp:deploy": "clasp deploy",
     "test:db": "node --experimental-vm-modules node_modules/jest/bin/jest.js test/db",
     "test:gas": "node --experimental-vm-modules node_modules/jest/bin/jest.js test/siparis.test.js test/auth.test.js test/hareketler.test.js test/utils.test.js test/crypto.test.js test/performans.test.js",
-    "demo": "node tools/demo-olustur.js"
+    "build": "node web/app/build.mjs",
+    "test:web": "node --test web/tests/*.test.mjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.10",
